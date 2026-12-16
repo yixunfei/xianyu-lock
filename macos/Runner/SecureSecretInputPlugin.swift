@@ -858,11 +858,27 @@ final class SecureSecretInputPlugin: NSObject, FlutterPlugin {
 
   private struct PasteOutcome {
     let status: String
-    let utf8Length: Int? = nil
-    let utf16Length: Int? = nil
-    let scalarLength: Int? = nil
-    let cursorScalarOffset: Int? = nil
-    let nativeCode: Int32? = nil
+    let utf8Length: Int?
+    let utf16Length: Int?
+    let scalarLength: Int?
+    let cursorScalarOffset: Int?
+    let nativeCode: Int32?
+
+    init(
+      status: String,
+      utf8Length: Int? = nil,
+      utf16Length: Int? = nil,
+      scalarLength: Int? = nil,
+      cursorScalarOffset: Int? = nil,
+      nativeCode: Int32? = nil
+    ) {
+      self.status = status
+      self.utf8Length = utf8Length
+      self.utf16Length = utf16Length
+      self.scalarLength = scalarLength
+      self.cursorScalarOffset = cursorScalarOffset
+      self.nativeCode = nativeCode
+    }
   }
 }
 
