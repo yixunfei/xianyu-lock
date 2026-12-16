@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 import 'package:native_toolchain_rust/native_toolchain_rust.dart';
 
@@ -13,7 +14,15 @@ const _secureCommunicationFeatures = <String>[
 void main(List<String> args) async {
   await build(args, (input, output) async {
     final rustInput = _rustBuildInput(input);
-    final cargoEnvironment = await windowsAndroidRustEnvironment(rustInput);
+    final cargoEnvironment = <String, String>{
+      ...await windowsAndroidRustEnvironment(rustInput),
+      // Rust and the native dependencies must link against the same iOS
+      // runtime as the Flutter asset, including its stack probe symbols.
+      if (rustInput.config.buildCodeAssets &&
+          rustInput.config.code.targetOS == OS.iOS)
+        'IPHONEOS_DEPLOYMENT_TARGET':
+            '${rustInput.config.code.iOS.targetVersion}.0',
+    };
     try {
       await RustBuilder(
         assetName: 'src/services/crypto_native/crypto_native_bindings.dart',
