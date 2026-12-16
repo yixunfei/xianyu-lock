@@ -2,6 +2,7 @@ import Flutter
 import UIKit
 
 final class VeraCryptWorkspacePlugin: NSObject,
+  FlutterPlugin,
   UIDocumentInteractionControllerDelegate,
   UIDocumentPickerDelegate
 {
