@@ -13,7 +13,7 @@ quinn = { version = "=0.11.11", default-features = false, features = ["runtime-t
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
 serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.142"
+serde_json = "1.0.157"
 sha1 = "0.10.7"
 sha2 = "0.10.9"
 httparse = "1.10.1"

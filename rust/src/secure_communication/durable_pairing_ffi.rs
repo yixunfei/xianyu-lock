@@ -598,8 +598,7 @@ fn get_key(handle: u64) -> NativeResult<PairingHandleKey> {
 #[cfg(all(
     feature = "secure-communication-durable-provider",
     feature = "secure-communication-openmls-provider",
-    not(target_os = "linux"),
-    any(target_os = "android", target_os = "windows", test)
+    not(target_os = "linux")
 ))]
 pub(crate) fn invitation_key(handle: u64) -> NativeResult<(u64, [u8; 16])> {
     match get_key(handle)? {
