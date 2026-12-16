@@ -32,7 +32,7 @@ const SERVICE: &[u8] = b"_cvt-lan._udp\0";
 const DOMAIN: &[u8] = b"local.\0";
 const ADD: u32 = 2;
 
-#[link(name = "dns_sd")]
+// Apple provides these Bonjour symbols through libSystem, linked by default.
 unsafe extern "C" {
     fn DNSServiceRegister(
         service: *mut ServiceRef,
