@@ -15,6 +15,11 @@ struct VeraCryptWorkspaceCatalogEntry: Codable, Equatable {
 }
 
 enum VeraCryptWorkspaceShared {
+  private enum ValidationError: Error {
+    case invalidCatalogEntry
+    case invalidWorkspaceId
+  }
+
   static let appGroupIdentifier =
     "group.app.vocabulary.cipherVaultToolbox.veracrypt"
   static let domainIdentifier =
@@ -62,7 +67,7 @@ enum VeraCryptWorkspaceShared {
   @discardableResult
   static func publish(_ entry: VeraCryptWorkspaceCatalogEntry) throws -> Bool {
     guard isValid(entry) else {
-      throw CocoaError(.validationMissingMandatoryProperty)
+      throw ValidationError.invalidCatalogEntry
     }
     _ = try stageURL(for: entry)
     var catalog = loadCatalog()
@@ -76,7 +81,7 @@ enum VeraCryptWorkspaceShared {
   @discardableResult
   static func revoke(workspaceId: String) throws -> Bool {
     guard isValidWorkspaceId(workspaceId) else {
-      throw CocoaError(.validationMissingMandatoryProperty)
+      throw ValidationError.invalidWorkspaceId
     }
     var catalog = loadCatalog()
     catalog.removeValue(forKey: workspaceId)
@@ -94,7 +99,7 @@ enum VeraCryptWorkspaceShared {
 
   static func stageURL(for entry: VeraCryptWorkspaceCatalogEntry) throws -> URL {
     guard isValid(entry) else {
-      throw CocoaError(.validationMissingMandatoryProperty)
+      throw ValidationError.invalidCatalogEntry
     }
     let root = try rootDirectory()
     let workspace = root.appendingPathComponent(
