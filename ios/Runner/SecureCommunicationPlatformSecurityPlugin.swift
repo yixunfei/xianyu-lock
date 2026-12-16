@@ -1,7 +1,7 @@
 import Flutter
 import UIKit
 
-final class SecureCommunicationPlatformSecurityPlugin: NSObject, FlutterPlugin {
+final class SecureCommunicationPlatformSecurityPlugin {
   private static let channelName =
     "app.vocabulary.cipher_vault_toolbox/secure_communication_platform_security"
   private static let protocolVersion = 1
@@ -14,7 +14,6 @@ final class SecureCommunicationPlatformSecurityPlugin: NSObject, FlutterPlugin {
 
   private init(checkpointStore: PasswordVaultRollbackAnchorStore) {
     self.checkpointStore = checkpointStore
-    super.init()
   }
 
   static func register(
@@ -25,12 +24,13 @@ final class SecureCommunicationPlatformSecurityPlugin: NSObject, FlutterPlugin {
       name: channelName,
       binaryMessenger: registrar.messenger()
     )
-    registrar.addMethodCallDelegate(
-      SecureCommunicationPlatformSecurityPlugin(
-        checkpointStore: checkpointStore
-      ),
-      channel: channel
+    // The host injects its existing rollback store through the custom registry.
+    let instance = SecureCommunicationPlatformSecurityPlugin(
+      checkpointStore: checkpointStore
     )
+    channel.setMethodCallHandler { call, result in
+      instance.handle(call, result: result)
+    }
     let pairingChannel = FlutterMethodChannel(
       name: "app.vocabulary.cipher_vault_toolbox/secure_communication_pairing",
       binaryMessenger: registrar.messenger()
@@ -44,7 +44,7 @@ final class SecureCommunicationPlatformSecurityPlugin: NSObject, FlutterPlugin {
     }
   }
 
-  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     guard call.method == "probe" else {
       result(FlutterMethodNotImplemented)
       return
