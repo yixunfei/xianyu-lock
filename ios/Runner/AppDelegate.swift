@@ -97,37 +97,28 @@ import UIKit
       with: engineBridge.pluginRegistry,
       checkpointStore: rollbackAnchorStore
     )
-    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "SecureClipboardPlugin")
-    registerSecureClipboardChannel(
-      binaryMessenger: registrar.messenger()
-    )
-    let rollbackAnchorRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "PasswordVaultRollbackAnchorPlugin"
-    )
-    registerPasswordVaultRollbackAnchorChannel(
-      binaryMessenger: rollbackAnchorRegistrar.messenger()
-    )
-    let secureFileRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "PasswordVaultSecureFileHandlePlugin"
-    )
-    registerPasswordVaultSecureFileHandleChannel(
-      binaryMessenger: secureFileRegistrar.messenger()
-    )
-    registerDeviceMemoryChannel(binaryMessenger: engineBridge.pluginRegistry.registrar(
-      forPlugin: "ToolboxDeviceMemory"
-    ).messenger())
-    VeraCryptWorkspacePlugin.register(with: engineBridge.pluginRegistry.registrar(forPlugin: "VeraCryptWorkspacePlugin"))
-    let authenticatorScannerRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "AuthenticatorQrScannerPlugin"
-    )
-    authenticatorQrScannerPlugin.register(
-      binaryMessenger: authenticatorScannerRegistrar.messenger()
-    )
-    SecureCommunicationAttachmentSourcePlugin.register(
-      with: engineBridge.pluginRegistry.registrar(
-        forPlugin: "SecureCommunicationAttachmentSourcePlugin"
-      )
-    )
+    let registry = engineBridge.pluginRegistry
+    registry.registerRunnerPlugin("SecureClipboardPlugin") {
+      registerSecureClipboardChannel(binaryMessenger: $0.messenger())
+    }
+    registry.registerRunnerPlugin("PasswordVaultRollbackAnchorPlugin") {
+      registerPasswordVaultRollbackAnchorChannel(binaryMessenger: $0.messenger())
+    }
+    registry.registerRunnerPlugin("PasswordVaultSecureFileHandlePlugin") {
+      registerPasswordVaultSecureFileHandleChannel(binaryMessenger: $0.messenger())
+    }
+    registry.registerRunnerPlugin("ToolboxDeviceMemory") {
+      registerDeviceMemoryChannel(binaryMessenger: $0.messenger())
+    }
+    registry.registerRunnerPlugin("VeraCryptWorkspacePlugin") {
+      VeraCryptWorkspacePlugin.register(with: $0)
+    }
+    registry.registerRunnerPlugin("AuthenticatorQrScannerPlugin") {
+      authenticatorQrScannerPlugin.register(binaryMessenger: $0.messenger())
+    }
+    registry.registerRunnerPlugin("SecureCommunicationAttachmentSourcePlugin") {
+      SecureCommunicationAttachmentSourcePlugin.register(with: $0)
+    }
   }
 
   private func registerDeviceMemoryChannel(binaryMessenger: FlutterBinaryMessenger) {

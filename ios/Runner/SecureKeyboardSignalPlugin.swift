@@ -187,7 +187,7 @@ final class SecureKeyboardSignalPlugin {
     }
     return outputs.allSatisfy { output in
       switch output.portType {
-      case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .hearingAid:
+      case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
         return true
       default:
         return false
