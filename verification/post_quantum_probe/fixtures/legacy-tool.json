@@ -1,0 +1,12 @@
+{
+ "format": "cipher_vault_asymmetric_hybrid_v2",
+ "version": 2,
+ "algorithm": "ec",
+ "suite": "ECDH-ES+HKDF-SHA256",
+ "recipientFingerprint": "5cd252fb0ce8932436faf8ccd1040981b89ee4ad6b9fe9e2a2b7e71aacb27cd3",
+ "ephemeralPublicKey": "BLt840xOvUxsipgK6YXOkquX7GHonzV5hMWV2vNiiGgmssCk/qbHYYqRuShTfV3CJoMRJ6dCjnUXpy2qLbFJFr4=",
+ "derivationSalt": "TQrZyyrHN2VJE3WBm2gFcQ==",
+ "contentCipher": "AES-256-GCM",
+ "nonce": "zLaf7fuV3Gk4ek17",
+ "ciphertext": "k+FlQ156W1k8Hh+fkvaxBPC+Ss7V4qCk+O8+3M9M5+JdD/B6CiaK/x/KIhFV"
+}

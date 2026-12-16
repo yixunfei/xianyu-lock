@@ -1,0 +1,2 @@
+export 'veracrypt_native_crypto_stub.dart'
+    if (dart.library.ffi) 'veracrypt_native_crypto_ffi.dart';

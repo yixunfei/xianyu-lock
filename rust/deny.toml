@@ -1,0 +1,44 @@
+[graph]
+all-features = false
+
+# F-017 dependency governance for the secure communication workspace.
+# Advisories are never silently ignored: every entry here needs a recorded
+# reviewed decision with an expiry date before adding an exception.
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-1-Clause",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+confidence-threshold = 0.93
+# Applies only to this source bundle. The application links the OpenSSL provider.
+[[licenses.exceptions]]
+crate = "sqlcipher-src@=420.0.0"
+allow = ["blessing", "WTFPL"]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "simplest-path"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow-workspace = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

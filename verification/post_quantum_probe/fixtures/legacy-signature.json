@@ -1,0 +1,8 @@
+{
+ "format": "cipher_vault_asymmetric_signature_v3",
+ "version": 3,
+ "algorithm": "ec",
+ "suite": "ES256",
+ "publicKeyFingerprint": "5cd252fb0ce8932436faf8ccd1040981b89ee4ad6b9fe9e2a2b7e71aacb27cd3",
+ "signature": "MEUCIQCE3zpz6IMgL/aQYzEvXUx8Yagt6kEtDAOg1wl1JanHxAIgUiAj+7wrUZVk9nhRMTm+Fp9gHZNFGZ1oCDNF8WoYo64="
+}

@@ -1,0 +1,100 @@
+[package]
+name = "cipher-vault-crypto-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "cipher_vault_crypto_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+default = ["secure-communication-durable-provider", "secure-communication-openmls-provider"]
+## The core providers ship by default. Capabilities still require current
+## native storage, identity and protected-surface evidence at runtime.
+secure-communication-openmls-provider = [
+  "cipher-vault-secure-comm-core/openmls-provider",
+  "cipher-vault-secure-comm-durable?/product-openmls-session",
+]
+secure-communication-durable-provider = [
+  "dep:cipher-vault-secure-comm-durable",
+]
+
+[dependencies]
+aes = "0.8.4"
+aes-gcm = { version = "0.10.3", features = ["std", "zeroize"] }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+base64 = "0.22.1"
+blake2 = "0.10.6"
+camellia = { version = "0.1.0", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10.1", features = ["std"] }
+chacha20 = "0.9.1"
+cipher = "0.4.4"
+cipher-vault-secure-comm-durable = { package = "secure-communication-durable-provider-probe", version = "=0.1.0", path = "../verification/secure_communication_durable_provider_probe", optional = true }
+cipher-vault-secure-comm-core = { version = "=0.1.0", path = "secure_comm_core", features = ["native-adapter"] }
+csv-core = "0.1.13"
+digest = "0.10.7"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.2.16"
+ghash = { version = "0.5.1", features = ["zeroize"] }
+hmac = "0.12.1"
+hkdf = "0.12.4"
+kuznyechik = { version = "0.8.2", features = ["zeroize"] }
+libjpeg-turbo-rs = { version = "=0.10.0", default-features = false }
+md-5 = "0.10.6"
+p256 = { version = "0.14.0", features = ["ecdh", "pkcs8"] }
+p384 = { version = "0.14.0", features = ["ecdh", "pkcs8"] }
+p521 = { version = "0.14.0", features = ["ecdh", "pkcs8"] }
+pbkdf2 = "0.12.2"
+pem-rfc7468 = { version = "0.7.0", features = ["alloc"] }
+rayon = "1.10.0"
+reed-solomon = { version = "=0.2.1", default-features = false }
+ml-dsa = { version = "=0.1.2", features = ["getrandom", "zeroize"] }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.142"
+serpent = { version = "0.5.1", features = ["zeroize"] }
+sha1 = "0.10.6"
+sha2 = "0.10.9"
+sha3 = "0.10.8"
+sm3 = "0.4.2"
+sm3_new = { package = "sm3", version = "0.5.0" }
+sm4 = { version = "0.5.1", features = ["zeroize"] }
+sm2 = "0.14.0-rc.15"
+streebog = "0.10.2"
+subtle = { version = "2.6.1", default-features = false }
+twofish = { version = "0.7.1", features = ["zeroize"] }
+unicode-normalization = "0.1.24"
+whirlpool = "0.10.4"
+xts-mode = "0.5.1"
+zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(any(target_os = "windows", target_os = "android", target_os = "ios", target_os = "macos"))'.dependencies]
+cipher-vault-secure-comm-lan = { path = "secure_comm_lan" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
+[dev-dependencies]
+hex-literal = "1.0.0"
+zune-jpeg = { version = "=0.5.5", default-features = false, features = ["std"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+panic = "unwind"
+strip = "symbols"
+
+[workspace]
+members = ["secure_comm_core", "secure_comm_lan"]
+default-members = [".", "secure_comm_core"]
+resolver = "2"
+
+[patch.crates-io]
+rusqlite = { path = "third_party/rusqlite-openmls-compat" }
+openssl-sys = { path = "third_party/openssl-sys" }

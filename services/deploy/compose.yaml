@@ -1,0 +1,165 @@
+# Local/self-hosted deployment of the secure communication services.
+# Both services stay behind TLS 1.3; certificates are mounted read-only and
+# never baked into images. Resource limits are deployment defaults — review
+# them against the host budget before exposing to a public network.
+
+name: cvt-secure-comm
+
+services:
+  rendezvous:
+    build:
+      context: ..
+      dockerfile: secure_rendezvous/Dockerfile
+    image: cvt-secure-rendezvous:20261007
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RENDEZVOUS_PORT:-9443}:9443"
+    volumes:
+      - rendezvous-data:/data
+      - ${TLS_CERTIFICATE:?set TLS_CERTIFICATE}:/run/secrets/certificate.pem:ro
+      - ${TLS_KEY:?set TLS_KEY}:/run/secrets/key.pem:ro
+    environment:
+      TZ: UTC
+    command: >
+      serve --host 0.0.0.0 --port 9443
+      --certificate /run/secrets/certificate.pem --key /run/secrets/key.pem
+      --edge-peer 172.31.244.4
+    networks:
+      backend:
+        ipv4_address: 172.31.244.2
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    healthcheck:
+      # The status route only proves TLS + dispatch liveness, not offer flow.
+      test: ["CMD", "python", "-c", "import socket,ssl; c=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE; s=c.wrap_socket(socket.socket()); s.settimeout(3); s.connect(('127.0.0.1',9443)); s.sendall(b'GET /v1/status HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Length: 0\\r\\n\\r\\n'); assert s.recv(64).startswith(b'HTTP/1.1 204')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "8m"
+        max-file: "3"
+
+  ciphertext:
+    build:
+      context: ..
+      dockerfile: secure_ciphertext_service/Dockerfile
+    image: cvt-secure-ciphertext:20261007
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CIPHERTEXT_PORT:-8443}:8443"
+    volumes:
+      - ciphertext-data:/data
+      - ${TLS_CERTIFICATE:?set TLS_CERTIFICATE}:/run/secrets/certificate.pem:ro
+      - ${TLS_KEY:?set TLS_KEY}:/run/secrets/key.pem:ro
+    environment:
+      TZ: UTC
+      # The entrypoint provisions one bounded smoke capability on boot so the
+      # deployment smoke can run the PUT/GET/DELETE lifecycle without a manual
+      # docker exec. Set BOOTSTRAP_PROVISION=1 for deployment smoke only.
+      BOOTSTRAP_PROVISION: ${BOOTSTRAP_PROVISION:-0}
+      BOOTSTRAP_PROVISION_BYTES: ${BOOTSTRAP_PROVISION_BYTES:-8}
+      BOOTSTRAP_PROVISION_LIFETIME: ${BOOTSTRAP_PROVISION_LIFETIME:-3600}
+    command: >
+      serve --host 0.0.0.0 --port 8443
+      --certificate /run/secrets/certificate.pem --key /run/secrets/key.pem
+      --edge-peer 172.31.244.4
+    networks:
+      backend:
+        ipv4_address: 172.31.244.3
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 384m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket,ssl; c=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE; s=c.wrap_socket(socket.socket()); s.settimeout(3); s.connect(('127.0.0.1',8443)); s.sendall(b'GET /v1/status HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Length: 0\\r\\n\\r\\n'); assert s.recv(64).startswith(b'HTTP/1.1 204')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "8m"
+        max-file: "3"
+
+  proxy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.proxy
+    image: cvt-secure-comm-proxy:20261007
+    restart: unless-stopped
+    depends_on:
+      rendezvous:
+        condition: service_healthy
+      ciphertext:
+        condition: service_healthy
+    ports:
+      # The single public edge. Upstreams stay bound to loopback above.
+      - "${PROXY_HOST:-127.0.0.1}:${PROXY_PORT:-443}:443"
+    volumes:
+      - ${PROXY_CERTIFICATE:?set PROXY_CERTIFICATE}:/run/secrets/proxy_certificate.pem:ro
+      - ${PROXY_KEY:?set PROXY_KEY}:/run/secrets/proxy_key.pem:ro
+    environment:
+      TZ: UTC
+      # Required: SHA-256 fingerprints of the upstream leaf certificates so a
+      # swapped upstream cert fails closed. Values passed via --env-file or
+      # the shell; see the repository root README.md for how to derive them.
+      RENDEZVOUS_PIN: ${RENDEZVOUS_PIN:?set RENDEZVOUS_PIN}
+      MAILBOX_PIN: ${MAILBOX_PIN:?set MAILBOX_PIN}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket,ssl; c=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE; s=c.wrap_socket(socket.socket()); s.settimeout(3); s.connect(('127.0.0.1',443)); s.sendall(b'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Length: 0\\r\\n\\r\\n'); assert s.recv(64).startswith(b'HTTP/1.1 204')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    command: >
+      --host 0.0.0.0 --port 443
+      --certificate /run/secrets/proxy_certificate.pem
+      --key /run/secrets/proxy_key.pem
+      --rendezvous-host rendezvous --rendezvous-port 9443
+      --mailbox-host ciphertext --mailbox-port 8443
+    networks:
+      backend:
+        ipv4_address: 172.31.244.4
+    logging:
+      driver: json-file
+      options:
+        max-size: "8m"
+        max-file: "3"
+
+volumes:
+  rendezvous-data:
+  ciphertext-data:
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.31.244.0/29

@@ -1,0 +1,92 @@
+import 'secure_keyboard_models.dart';
+
+const digitSecureKeyboardLabels = <String>[
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '0',
+  ' ',
+];
+
+const lowercaseLetterSecureKeyboardLabels = <String>[
+  'q',
+  'w',
+  'e',
+  'r',
+  't',
+  'y',
+  'u',
+  'i',
+  'o',
+  'p',
+  'a',
+  's',
+  'd',
+  'f',
+  'g',
+  'h',
+  'j',
+  'k',
+  'l',
+  'z',
+  'x',
+  'c',
+  'v',
+  'b',
+  'n',
+  'm',
+  ' ',
+];
+
+final uppercaseLetterSecureKeyboardLabels = lowercaseLetterSecureKeyboardLabels
+    .map((label) => label == ' ' ? label : label.toUpperCase())
+    .toList(growable: false);
+
+const symbolSecureKeyboardLabels = <String>[
+  '!',
+  '@',
+  '#',
+  r'$',
+  '%',
+  '^',
+  '&',
+  '*',
+  '(',
+  ')',
+  '-',
+  '_',
+  '=',
+  '+',
+  '[',
+  ']',
+  '{',
+  '}',
+  ';',
+  ':',
+  "'",
+  '"',
+  ',',
+  '.',
+  '<',
+  '>',
+  '/',
+  '?',
+  r'\',
+  '|',
+  '`',
+  '~',
+  ' ',
+];
+
+List<String> secureKeyboardLabelsFor(SecureKeyboardPage page) => switch (page) {
+  SecureKeyboardPage.digits => digitSecureKeyboardLabels,
+  SecureKeyboardPage.lowercase => lowercaseLetterSecureKeyboardLabels,
+  SecureKeyboardPage.uppercase => uppercaseLetterSecureKeyboardLabels,
+  SecureKeyboardPage.symbols => symbolSecureKeyboardLabels,
+};

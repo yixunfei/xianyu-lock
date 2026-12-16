@@ -1,0 +1,106 @@
+{
+  "package_name": "cipher_vault_toolbox",
+  "dart_scan_roots": [
+    "lib",
+    "test",
+    "integration_test",
+    "scripts"
+  ],
+  "default_max_lines": 1500,
+  "exceptional_max_lines": 2500,
+  "default_max_class_lines": 500,
+  "default_max_callable_lines": 100,
+  "default_max_part_library_lines": 2500,
+  "legacy_oversized_files": {},
+  "approved_exceptional_files": {
+    "lib/src/services/crypto_native/crypto_native_ffi.dart": 2361
+  },
+  "legacy_oversized_declarations": {
+    "test/secure_communication/public_contact_card_rate_limit_test.dart": {
+      "function:_registerLimiterUnitTests": 134
+    }
+  },
+  "legacy_part_files": [
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_ffi_support.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_identity_part.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_session_part.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_bootstrap_part.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_message_part.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_commit_part.dart",
+    "lib/src/features/secure_communication/infrastructure/native/secure_communication_native_snapshot_part.dart"
+  ],
+  "legacy_oversized_part_libraries": {},
+  "legacy_dependency_violations": {},
+  "forbidden_domain_package_prefixes": [
+    "package:audioplayers/",
+    "package:file_picker/",
+    "package:flutter/",
+    "package:flutter_localizations/",
+    "package:local_auth/",
+    "package:mobile_scanner/",
+    "package:path_provider/",
+    "package:url_launcher/"
+  ],
+  "non_dart_source": {
+    "scan_roots": [
+      "scripts",
+      "android",
+      "ios",
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "extensions": [
+      ".bash",
+      ".c",
+      ".cc",
+      ".cjs",
+      ".cpp",
+      ".cs",
+      ".cxx",
+      ".go",
+      ".gradle",
+      ".h",
+      ".hpp",
+      ".java",
+      ".js",
+      ".kt",
+      ".kts",
+      ".m",
+      ".mjs",
+      ".mm",
+      ".ps1",
+      ".py",
+      ".rb",
+      ".rs",
+      ".sh",
+      ".swift",
+      ".zsh"
+    ],
+    "excluded_path_segments": [
+      ".dart_tool",
+      ".gradle",
+      ".plugin_symlinks",
+      ".symlinks",
+      "DerivedData",
+      "Pods",
+      "build",
+      "ephemeral",
+      "generated"
+    ],
+    "excluded_file_names": [
+      "GeneratedPluginRegistrant.java",
+      "GeneratedPluginRegistrant.m",
+      "GeneratedPluginRegistrant.swift",
+      "generated_plugin_registrant.cc",
+      "generated_plugin_registrant.h"
+    ],
+    "default_max_lines": 1500,
+    "exceptional_max_lines": 2500,
+    "legacy_oversized_files": {
+      "ios/Runner/AppDelegate.swift": 2269,
+      "windows/runner/secure_file_handle_channel.cpp": 1699
+    },
+    "approved_exceptional_files": {}
+  }
+}

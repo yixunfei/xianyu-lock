@@ -1,0 +1,37 @@
+[package]
+name = "secure-communication-durable-provider-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+license = "Apache-2.0"
+description = "Isolated transactional OpenMLS and SQLCipher durability probe"
+
+[features]
+default = []
+product-openmls-session = ["cipher-vault-secure-comm-core/openmls-provider"]
+
+[dependencies]
+cipher-vault-secure-comm-core = { version = "=0.1.0", path = "../../rust/secure_comm_core" }
+hmac = { version = "=0.13.0", default-features = false }
+openmls = { version = "=0.9.0", default-features = false }
+openmls_sqlite_storage = { version = "=0.3.0" }
+openmls_traits = { version = "=0.6.0" }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
+secure-communication-openmls-probe = { version = "=0.1.0", path = "../secure_communication_openmls_probe", default-features = false, features = ["openmls-api"] }
+secure-communication-sqlcipher-probe = { version = "=0.1.0", path = "../secure_communication_sqlcipher_probe" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = { version = "=0.11.0", default-features = false }
+thiserror = "=2.0.20"
+zeroize = "=1.9.0"
+
+[workspace]
+resolver = "2"
+
+[dev-dependencies]
+cipher-vault-secure-comm-core = { version = "=0.1.0", path = "../../rust/secure_comm_core", features = ["native-adapter"] }
+
+[patch.crates-io]
+rusqlite = { path = "../../rust/third_party/rusqlite-openmls-compat" }
+openssl-sys = { path = "../../rust/third_party/openssl-sys" }

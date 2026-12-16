@@ -1,0 +1,117 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+/dist/
+/method_index.txt
+/.r/
+/rust/target/
+/rust/target-network/
+/.zcode/
+/verification/**/target/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Android release signing secrets
+/android/key.properties
+*.jks
+*.keystore
+
+# Windows accidental redirection artifact
+/nul
+
+# F-010 self-hosted deployment secrets and local backup snapshots (never commit)
+/deploy_secrets/
+/backups/
+
+# Flutter tool state
+/.flutter
+/.flutter_tool_state
+
+# Local planning, audit reports, snapshots and generated evidence
+/.agents/
+/.codex/
+/.workbuddy-ai/
+/.claude/
+/.opencode/
+/.vscode/
+/.tmp-*/
+/test/secure_communication/fixtures/*.pem
+*.key
+*.p8
+*.pem
+*.cer
+*.crt
+*.der
+!verification/post_quantum_probe/fixtures/signer.der
+!verification/post_quantum_probe/fixtures/retired-rsa-public.der
+/Agents.md
+/AGENTS.md
+/PROJECT_DOMAIN.md
+/docs/
+/plans/
+/decisions/
+/changelogs/
+/tmp_*
+/rust/tmp_*
+**/__pycache__/
+**/.cache/
+**/target/
+**/evidence/*
+!verification/secure_communication_durable_provider_probe/evidence/verify_windows_20260830.ps1
+/verification/asymmetric_access_unlocked.png
+**/artifacts/
+**/test-results/
+/verification/veracrypt_1_26_29/
+
+# Local credentials and service data (public TLS test fixtures stay tracked)
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.p12
+*.pfx
+*.mobileprovision

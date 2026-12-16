@@ -1,0 +1,21 @@
+[package]
+name = "secure-communication-windows-process-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+license = "Apache-2.0"
+description = "Windows DPAPI and SQLCipher secure-communication process probe"
+
+[dependencies]
+cipher-vault-crypto-core = { version = "=0.1.0", path = "../../rust", features = ["secure-communication-durable-provider"] }
+
+[build-dependencies]
+cc = "=1.4.4"
+
+[workspace]
+resolver = "2"
+
+[patch.crates-io]
+rusqlite = { path = "../../rust/third_party/rusqlite-openmls-compat" }
+openssl-sys = { path = "../../rust/third_party/openssl-sys" }

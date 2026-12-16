@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+# Windows launcher scripts retain their reviewed CRLF bytes for the release
+# integrity audit and native Windows execution.
+android/gradlew.bat text eol=crlf
+
+*.gif binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.webp binary

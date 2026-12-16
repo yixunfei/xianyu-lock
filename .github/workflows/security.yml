@@ -1,0 +1,56 @@
+name: Security checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  exception-expiry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Enforce advisory exception expiry
+        run: |
+          python -m unittest discover -s scripts -p test_security_exceptions.py
+          python scripts/check_security_exceptions.py
+      - name: Verify release archive controls
+        run: python -m unittest discover -s scripts -p test_verify_release_inventory.py
+      - name: Check bundled OpenSSL support
+        run: python scripts/verify_release_inventory.py openssl-support rust/Cargo.lock
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.2 --locked
+      - name: Check Rust advisories and licenses
+        working-directory: rust
+        run: cargo deny check advisories licenses
+  apple-runners:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, macos]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install project toolchains
+        run: |
+          git clone --quiet --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          cd rust
+          rustc --version
+      - run: flutter pub get --enforce-lockfile
+      - if: matrix.platform == 'ios'
+        run: flutter build ios --debug --no-codesign --no-pub
+      - if: matrix.platform == 'macos'
+        run: flutter build macos --debug --no-pub

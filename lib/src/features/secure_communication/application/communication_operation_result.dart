@@ -1,0 +1,31 @@
+enum CommunicationOperationIssue implements Exception {
+  cancelled,
+  noPendingPairing,
+  multiplePendingInbox,
+  importedCardRequired,
+  returnCardMismatch,
+  noOutgoingArtifact,
+  publicEntryExpired,
+  publicEntryRetirementFailed,
+  transportUnavailable,
+  transportAmbiguous,
+  automaticTransportUnavailable,
+  sessionMismatch,
+  recoveryRequired,
+  inboxCapacity,
+  pendingPairingExists,
+  copyFailed,
+  copyIndeterminate,
+  clipboardCapacity,
+  handoffExpired,
+  epochUpdatePending,
+}
+
+enum CommunicationOperationCompletion {
+  completed,
+  generated,
+  exported,
+  copied,
+  returned,
+  transportQueued,
+}

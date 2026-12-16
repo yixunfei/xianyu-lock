@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network hardening for a security-focused app:
+  - Cleartext (HTTP) traffic is denied everywhere.
+  - Only the system CA store is trusted; user-installed CAs are excluded so a
+    device-local malicious/added CA cannot transparently MITM TLS traffic.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

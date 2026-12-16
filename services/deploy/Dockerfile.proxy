@@ -1,0 +1,18 @@
+FROM python:3.13.18-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends \
+        libpam0g libpam-modules-bin libpam-modules libpam-runtime libzstd1 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app/deploy
+COPY deploy/reverse_proxy.py deploy/proxy_http.py ./
+COPY secure_transport_common /app/secure_transport_common
+USER 65532:65532
+EXPOSE 443
+# Certificates and upstream pins are supplied at runtime; never bake them in.
+ENTRYPOINT ["python", "reverse_proxy.py"]
+CMD ["--host", "0.0.0.0", "--port", "443", \
+     "--certificate", "/run/secrets/proxy_certificate.pem", \
+     "--key", "/run/secrets/proxy_key.pem", \
+     "--rendezvous-host", "rendezvous", "--rendezvous-port", "9443", \
+     "--mailbox-host", "ciphertext", "--mailbox-port", "8443"]

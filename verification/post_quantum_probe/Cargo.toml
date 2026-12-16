@@ -1,0 +1,21 @@
+[package]
+name = "post-quantum-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "getrandom", "mlkem", "x25519", "hkdfsha2", "aes"] }
+x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"] }
+x25519-dalek = { version = "=3.0.0", default-features = false }
+ml-dsa = { version = "=0.1.2", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "=0.3.4", features = ["zeroize"] }
+sha2 = "0.10.9"
+hex = "0.4.3"
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+hkdf = "0.12.4"
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
+

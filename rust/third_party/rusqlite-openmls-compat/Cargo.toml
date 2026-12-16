@@ -1,0 +1,16 @@
+# OpenMLS 0.3 and refinery 0.9 still request the 0.37 API.
+[package]
+name = "rusqlite"
+version = "0.37.0+cvt.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+bundled = ["current/bundled"]
+
+[dependencies]
+current = { package = "rusqlite", version = "=0.43.0", default-features = false }

@@ -1,0 +1,1 @@
+{"magic":"CVTXR101","schema":1,"profileId":"zh-longform-indent-v1","policyId":"ideographic-indent-balanced-experimental","status":"functional-experiment-unreviewed","rule":{"id":3,"name":"ideographicIndent","canonical":"U+3000","variants":["U+3000","U+3000 U+3000"],"weights":[2147483648,2147483648]},"securityClaim":"none; S/G/H not evaluated"}
