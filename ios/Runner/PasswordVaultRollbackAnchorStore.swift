@@ -445,7 +445,7 @@ final class PasswordVaultRollbackAnchorStore:
   private static func wipe(_ bytes: inout [UInt8]) {
     bytes.withUnsafeMutableBytes { buffer in
       if let address = buffer.baseAddress, !buffer.isEmpty {
-        explicit_bzero(address, buffer.count)
+        cvt_darwin_secure_zero(address, buffer.count)
       }
     }
     bytes.removeAll(keepingCapacity: false)
@@ -454,7 +454,7 @@ final class PasswordVaultRollbackAnchorStore:
   private static func wipe(_ data: inout Data) {
     data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
       if let address = buffer.baseAddress, !buffer.isEmpty {
-        explicit_bzero(address, buffer.count)
+        cvt_darwin_secure_zero(address, buffer.count)
       }
     }
     data.removeAll(keepingCapacity: false)
@@ -463,7 +463,7 @@ final class PasswordVaultRollbackAnchorStore:
   private static func wipe(_ data: inout Data?) {
     data?.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
       if let address = buffer.baseAddress, !buffer.isEmpty {
-        explicit_bzero(address, buffer.count)
+        cvt_darwin_secure_zero(address, buffer.count)
       }
     }
     data = nil

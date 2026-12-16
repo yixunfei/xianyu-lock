@@ -231,7 +231,7 @@ final class IOSSecureSecretNativeCore {
     {
       return
     }
-    explicit_bzero(baseAddress, bytes.count)
+    cvt_darwin_secure_zero(baseAddress, bytes.count)
   }
 
   private func candidateLibraryPaths() -> [String] {

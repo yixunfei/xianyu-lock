@@ -81,16 +81,13 @@ final class SecureCommunicationDarwinDeviceKeyStore {
       for: messageData,
       using: SymmetricKey(data: rootData)
     )
-    guard code.count == Self.keyBytes, let destination = output.baseAddress else {
-      return false
+    return code.withUnsafeBytes { source in
+      guard source.count == Self.keyBytes, source.count == output.count else {
+        return false
+      }
+      UnsafeMutableRawBufferPointer(output).copyMemory(from: source)
+      return output.contains(where: { $0 != 0 })
     }
-    code.withUnsafeBytes { source in
-      destination.update(
-        from: source.baseAddress!.assumingMemoryBound(to: UInt8.self),
-        count: Self.keyBytes
-      )
-    }
-    return output.contains(where: { $0 != 0 })
   }
 
   private func loadOrCreateRoot() throws -> [UInt8] {
@@ -203,7 +200,7 @@ final class SecureCommunicationDarwinDeviceKeyStore {
   private static func wipe(_ bytes: inout [UInt8]) {
     bytes.withUnsafeMutableBytes { buffer in
       if let address = buffer.baseAddress, !buffer.isEmpty {
-        explicit_bzero(address, buffer.count)
+        cvt_darwin_secure_zero(address, buffer.count)
       }
     }
     bytes.removeAll(keepingCapacity: false)
@@ -212,7 +209,7 @@ final class SecureCommunicationDarwinDeviceKeyStore {
   private static func wipe(_ data: inout Data) {
     data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
       if let address = buffer.baseAddress, !buffer.isEmpty {
-        explicit_bzero(address, buffer.count)
+        cvt_darwin_secure_zero(address, buffer.count)
       }
     }
     data.removeAll(keepingCapacity: false)
