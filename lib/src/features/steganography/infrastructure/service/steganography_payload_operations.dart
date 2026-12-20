@@ -1,3 +1,4 @@
+import '../../../../core/encoding/plaintext_utf8.dart';
 import '../../../../core/security/sensitive_bytes.dart';
 import '../../../../services/crypto_native/crypto_native.dart';
 
@@ -131,7 +132,7 @@ extension SteganographyPayloadOperationsA on SteganographyServiceEngine {
     );
     try {
       return ToolboxSteganographyRevealResult(
-        text: utf8.decode(decrypted.bytes),
+        text: decodePlaintextUtf8(decrypted.bytes),
         encryption: decrypted.encryption,
         strength: decrypted.strength,
         payloadBytes: decrypted.payloadBytes,

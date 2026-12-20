@@ -3,7 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as path;
 
 import 'steganography_page_base.dart';
 import 'steganography_page_dependencies.dart';
@@ -44,18 +43,14 @@ mixin SteganographyPageCarrierManagement<
       steganographyError = null;
     });
     try {
-      final sourceName = steganographySourceName ?? 'stego_media';
-      final baseName = path.basenameWithoutExtension(sourceName).trim();
-      final extension =
-          ToolboxSteganographyService.cleanExtension(
-            steganographySourceExtension,
-          ) ??
-          (steganographyMediaKind == ToolboxSteganographyMediaKind.image
-              ? 'png'
-              : steganographyMediaKind == ToolboxSteganographyMediaKind.audio
-              ? 'wav'
-              : 'mp4');
-      final safeBaseName = baseName.isEmpty ? 'stego_media' : baseName;
+      final exportName = SteganographyExportName(
+        steganographySourceName ?? 'stego_media',
+        suffix: '_carrier_copy',
+      );
+      final extension = SteganographyExportName.carrierExtension(
+        steganographySourceExtension,
+        steganographyMediaKind,
+      );
       final result = await steganographySaveStegoBytesPurposeBound(
         saveLease: saveLease,
         purpose: 'steganography-authenticated-carrier-copy-export',
@@ -63,7 +58,7 @@ mixin SteganographyPageCarrierManagement<
           context,
           'toolbox.crypto.stego.export_carrier_copy',
         ),
-        fileName: '${safeBaseName}_carrier_copy.$extension',
+        fileName: exportName.suggested(extension),
         extension: extension,
         bytes: source,
         fallbackSegments: const <String>[
@@ -71,8 +66,10 @@ mixin SteganographyPageCarrierManagement<
           'steganography',
           'carrier_copies',
         ],
-        fallbackFileName:
-            '${safeBaseName}_carrier_copy_${DateTime.now().millisecondsSinceEpoch}.$extension',
+        fallbackFileName: exportName.timestampedFallback(
+          extension,
+          includePurpose: true,
+        ),
       );
       if (result.outcome == ToolboxPickerSaveOutcome.cancelledBeforeCommit) {
         return;

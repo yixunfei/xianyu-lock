@@ -39,6 +39,7 @@ final class CommunicationRendezvousController {
   Timer? _expiry;
   Completer<void>? _waitCancellation;
   CommunicationRendezvousPhase _phase = CommunicationRendezvousPhase.idle;
+  bool _published = false;
   bool _busy = false;
   bool _disposed = false;
   int _generation = 0;
@@ -46,6 +47,8 @@ final class CommunicationRendezvousController {
   CommunicationRendezvousPhase get phase => _phase;
   bool get busy => _busy;
   bool get open => _room != null;
+  bool get canPublish => open && !_busy && !_published;
+  bool get canWait => open && !_busy && _peerOffer == null;
   Uint8List? get peerOffer =>
       _peerOffer == null ? null : Uint8List.fromList(_peerOffer!);
   CommunicationRendezvousPeerCredentials? get peerCredentials {
@@ -109,40 +112,51 @@ final class CommunicationRendezvousController {
     });
   }
 
-  Future<void> publishOffer(Uint8List signedOffer) => _run(() async {
-    final generation = _generation;
-    await _check(generation);
-    final room = _requireRoom();
-    await port.publishOffer(room, Uint8List.fromList(signedOffer));
-    await _check(generation);
-    _phase = CommunicationRendezvousPhase.offerPublished;
-  });
+  Future<void> publishOffer(Uint8List signedOffer) async {
+    if (_published) throw const CommunicationRendezvousControllerException(409);
+    await _run(() async {
+      final generation = _generation;
+      await _check(generation);
+      final room = _requireRoom();
+      await port.publishOffer(room, Uint8List.fromList(signedOffer));
+      await _check(generation);
+      _published = true;
+      _phase = CommunicationRendezvousPhase.offerPublished;
+    });
+  }
 
   Future<Uint8List> waitForPeerOffer({
     Duration timeout = const Duration(seconds: 30),
-  }) => _runResult(() async {
-    final generation = _generation;
-    await _check(generation);
-    final room = _requireRoom();
-    final cancellation = _waitCancellation = Completer<void>();
-    try {
-      final offer = await port.waitForPeerOffer(
-        room,
-        timeout: timeout,
-        cancellation: cancellation.future,
-      );
-      await _check(generation);
-      if (offer.isEmpty || offer.length > 4096) {
-        throw const FormatException('Invalid peer offer.');
-      }
-      _peerOffer = Uint8List.fromList(offer);
-      _phase = CommunicationRendezvousPhase.peerOfferReady;
-      return Uint8List.fromList(offer);
-    } finally {
-      if (!cancellation.isCompleted) cancellation.complete();
-      if (identical(_waitCancellation, cancellation)) _waitCancellation = null;
+  }) async {
+    if (_peerOffer != null) {
+      throw const CommunicationRendezvousControllerException(409);
     }
-  });
+    return _runResult(() async {
+      final generation = _generation;
+      await _check(generation);
+      final room = _requireRoom();
+      final cancellation = _waitCancellation = Completer<void>();
+      try {
+        final offer = await port.waitForPeerOffer(
+          room,
+          timeout: timeout,
+          cancellation: cancellation.future,
+        );
+        await _check(generation);
+        if (offer.isEmpty || offer.length > 4096) {
+          throw const FormatException('Invalid peer offer.');
+        }
+        _peerOffer = Uint8List.fromList(offer);
+        _phase = CommunicationRendezvousPhase.peerOfferReady;
+        return Uint8List.fromList(offer);
+      } finally {
+        if (!cancellation.isCompleted) cancellation.complete();
+        if (identical(_waitCancellation, cancellation)) {
+          _waitCancellation = null;
+        }
+      }
+    });
+  }
 
   Future<void> closeRoom() async {
     _generation++;
@@ -183,6 +197,7 @@ final class CommunicationRendezvousController {
     _expiry = null;
     final room = _room;
     _room = null;
+    _published = false;
     wipeSensitiveListBestEffort(_peerOffer);
     _peerOffer = null;
     _phase = CommunicationRendezvousPhase.idle;

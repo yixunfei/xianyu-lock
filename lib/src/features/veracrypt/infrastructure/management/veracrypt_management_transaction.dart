@@ -96,7 +96,11 @@ final class ToolboxVeraCryptManagementTransaction {
   Future<ToolboxVeraCryptFat32MutationResult> createDirectory({
     required int parentDirectoryCluster,
     required String name,
-  }) {
+  }) async {
+    // Reject invalid names and both long/short-name conflicts under this
+    // write lease. FAT rechecks the plan inside its serialized mutation.
+    final directory = await listDirectory(parentDirectoryCluster);
+    volume.veracryptPlanUniqueName(name, directory.entries);
     return _runJournaled(
       kind: ToolboxVeraCryptMutationKind.createDirectory,
       parentDirectoryCluster: parentDirectoryCluster,
@@ -112,10 +116,12 @@ final class ToolboxVeraCryptManagementTransaction {
   Future<ToolboxVeraCryptFat32MutationResult> renameEntry({
     required ToolboxVeraCryptFat32Entry entry,
     required String newName,
-  }) {
+  }) async {
+    final parent = _parentCluster(entry);
+    await _preflightRelocation(entry, parent, newName);
     return _runJournaled(
       kind: ToolboxVeraCryptMutationKind.rename,
-      parentDirectoryCluster: _parentCluster(entry),
+      parentDirectoryCluster: parent,
       oldEntryOffsets: _entryOffsets(entry),
       firstCluster: entry.firstCluster,
       mutate: () => volume.renameEntry(
@@ -131,7 +137,12 @@ final class ToolboxVeraCryptManagementTransaction {
     required ToolboxVeraCryptFat32Entry entry,
     required int targetDirectoryCluster,
     String? newName,
-  }) {
+  }) async {
+    await _preflightRelocation(
+      entry,
+      targetDirectoryCluster,
+      newName ?? entry.displayName,
+    );
     return _runJournaled(
       kind: ToolboxVeraCryptMutationKind.move,
       parentDirectoryCluster: _parentCluster(entry),
@@ -146,6 +157,30 @@ final class ToolboxVeraCryptManagementTransaction {
       ),
       verify: (result) => _verifyRelocatedEntry(result, entry),
     );
+  }
+
+  Future<void> _preflightRelocation(
+    ToolboxVeraCryptFat32Entry entry,
+    int target,
+    String name,
+  ) async {
+    final source = volume.veracryptRequireMutableLocation(entry);
+    await volume.veracryptVerifyEntryUnchanged(entry, cancellationToken);
+    final sameDirectory = source.directoryCluster == target;
+    if (entry.isDirectory && !sameDirectory) {
+      await volume.veracryptRejectMoveIntoOwnTree(
+        entry.firstCluster,
+        target,
+        cancellationToken,
+      );
+    }
+    final directory = await listDirectory(target);
+    final siblings = directory.entries.where(
+      (candidate) =>
+          !sameDirectory ||
+          candidate.location?.shortEntryOffset != source.shortEntryOffset,
+    );
+    volume.veracryptPlanUniqueName(name, siblings);
   }
 
   Future<ToolboxVeraCryptFat32MutationResult> deleteEntry({

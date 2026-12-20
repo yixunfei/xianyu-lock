@@ -114,7 +114,9 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
             Text(
               cryptoToolText(
                 context,
-                account.type == AuthenticatorV1Type.hotp
+                account.hotpExhausted
+                    ? 'toolbox.crypto.otp.auth_hotp_exhausted'
+                    : account.type == AuthenticatorV1Type.hotp
                     ? 'toolbox.crypto.otp.auth_hotp_not_generated'
                     : (account.periodSeconds ?? 0) <
                           authenticatorMinimumDisplayPeriod
@@ -143,6 +145,7 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
                 FilledButton.tonalIcon(
                   onPressed:
                       busy ||
+                          account.hotpExhausted ||
                           (readOnly && account.type == AuthenticatorV1Type.hotp)
                       ? null
                       : onReveal,
@@ -157,6 +160,7 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed:
                       busy ||
+                          account.hotpExhausted ||
                           (readOnly && account.type == AuthenticatorV1Type.hotp)
                       ? null
                       : onCopy,

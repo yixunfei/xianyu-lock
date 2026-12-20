@@ -52,6 +52,7 @@ final class SecureTransportCapability {
     required this.state,
     required this.reasonCode,
     required this.maxBytes,
+    this.requiresExactBytes = false,
   }) : assert(maxBytes >= 0),
        assert(maxBytes <= maxCapabilityBytes);
 
@@ -65,6 +66,7 @@ final class SecureTransportCapability {
   final SecureCapabilityState state;
   final String reasonCode;
   final int maxBytes;
+  final bool requiresExactBytes;
 
   /// Adapter responses are untrusted control input. Invalid diagnostics or
   /// capacities are treated as unavailable even in release builds where

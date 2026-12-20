@@ -1,43 +1,51 @@
 """Backup a service SQLite store using the SQLite backup API.
 
 Never copy the live main file directly; this script produces a consistent
-snapshot while the service is running. The backup target must not exist.
+snapshot while the service is running. Use a controlled directory with no
+existing target or SQLite sidecars. Only initialized v1 service stores are
+supported. A continuously locked input aborts the copy after about two seconds.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import sqlite3
 import tempfile
-from contextlib import closing
 from pathlib import Path
+
+if __package__:
+    from .sqlite_snapshot import display_path, prepare_target, snapshot_database
+else:
+    from sqlite_snapshot import display_path, prepare_target, snapshot_database
+
+
+def _require_unused_target(target: Path) -> None:
+    if os.path.lexists(target):
+        raise SystemExit(f"refuse to overwrite existing backup: {target}")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.lexists(f"{target}{suffix}"):
+            raise SystemExit(f"refuse to publish backup beside existing SQLite sidecar: {target}{suffix}")
 
 
 def backup(source: Path, target: Path) -> None:
-    if target.exists():
-        raise SystemExit(f"refuse to overwrite existing backup: {target}")
     if not source.exists():
         raise SystemExit(f"source store missing: {source}")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = prepare_target(target)
+    _require_unused_target(target)
     descriptor, name = tempfile.mkstemp(prefix=".cvt-backup-", dir=target.parent)
     os.close(descriptor)
     pending = Path(name)
     try:
-        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as origin:
-            with closing(sqlite3.connect(pending)) as destination:
-                origin.backup(destination)
-                result = destination.execute("PRAGMA integrity_check").fetchone()
-                if result != ("ok",):
-                    raise SystemExit("backup integrity check failed")
+        snapshot_database(source, pending, label="backup")
+        # The hard link protects the main name only. SQLite also opens
+        # journals by the final name, which can change during the backup.
+        _require_unused_target(target)
         os.link(pending, target)
     except FileExistsError:
         raise SystemExit(f"refuse to overwrite existing backup: {target}") from None
-    except sqlite3.DatabaseError:
-        raise SystemExit("backup integrity check failed") from None
     finally:
         pending.unlink(missing_ok=True)
-    print(f"backup={target} bytes={target.stat().st_size}")
+    print(f"backup={display_path(target)} bytes={target.stat().st_size}")
 
 
 def main() -> None:
@@ -45,7 +53,10 @@ def main() -> None:
     parser.add_argument("--source", type=Path, required=True, help="live sqlite3 store")
     parser.add_argument("--target", type=Path, required=True, help="new backup file path")
     args = parser.parse_args()
-    backup(args.source, args.target)
+    try:
+        backup(args.source, args.target)
+    except OSError as error:
+        raise SystemExit(f"backup file operation failed: {error}") from None
 
 
 if __name__ == "__main__":

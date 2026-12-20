@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:path/path.dart' as path;
+
 import 'dart:typed_data';
 
 import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_file_store.dart';
@@ -8,12 +12,15 @@ import 'package:cipher_vault_toolbox/src/services/toolbox_picker_interaction.dar
 import 'package:cipher_vault_toolbox/src/services/toolbox_security_work_admission_controller.dart';
 import 'package:cipher_vault_toolbox/src/ui/pages/toolbox_crypto_security_test_api.dart';
 import 'package:cipher_vault_toolbox/src/ui/shared/crypto_picker/crypto_save_support.dart'
-    show persistCryptoFileAfterTypedSaveSelection;
+    show
+        persistCryptoFileAfterTypedSaveSelection,
+        sanitizeCryptoFallbackFileName;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   _registerStaleSaveDoesNotOpenPicker();
   _registerFileExportRollback();
+  _registerExportNameLimits();
   _registerDesktopCancelRemainsCancelledBeforeCommit();
 
   _registerDesktopSaveSelectionReplacesAnExistingRegularFile();
@@ -114,6 +121,62 @@ void _registerStaleSaveDoesNotOpenPicker() {
     );
     expect(result.outcome, ToolboxPickerSavePathOutcome.cancelledBeforeCommit);
     expect(coordinator.active, isNull);
+  });
+}
+
+void _registerExportNameLimits() {
+  test('app-owned filenames preserve whole Unicode scalars and extension', () {
+    expect(
+      sanitizeCryptoFallbackFileName('${'文' * 84}.png'),
+      '${'文' * 83}.png',
+    );
+    expect(
+      sanitizeCryptoFallbackFileName('${'😀' * 63}.VSC'),
+      '${'😀' * 62}.VSC',
+    );
+    expect(
+      sanitizeCryptoFallbackFileName('${'文' * 83}ab.bin'),
+      '${'文' * 83}ab.bin',
+    );
+    expect(sanitizeCryptoFallbackFileName('.hidden'), '_hidden');
+    expect(
+      sanitizeCryptoFallbackFileName('name.cvt-pending'),
+      'name_cvt-pending',
+    );
+  });
+  test('file-backed export uses short hidden siblings for pending and rollback files', () async {
+    final directory = await Directory.systemTemp.createTemp('cvt-long-stego-');
+    addTearDown(() => directory.delete(recursive: true));
+    final source = File(path.join(directory.path, 'source'));
+    final name = '${'文' * 74}ab.png';
+    expect(utf8.encode(name), hasLength(228));
+    final target = File(path.join(directory.path, name));
+    await source.writeAsBytes([1, 2]);
+    await target.writeAsBytes([3, 4]);
+    final transient = <String>{};
+    await persistCryptoFileAfterTypedSaveSelection(
+      pickedPath: target.path,
+      fallbackRequired: false,
+      sourcePath: source.path,
+      fallbackSegments: const [],
+      fallbackFileName: name,
+      maximumBytes: 64,
+      cancellationCheckpoint: () {
+        for (final file in directory.listSync()) {
+          final leaf = path.basename(file.path);
+          if (leaf.contains('.pending.') || leaf.contains('.backup.')) {
+            transient.add(leaf);
+          }
+        }
+      },
+    );
+    expect(transient, hasLength(2));
+    for (final leaf in transient) {
+      expect(utf8.encode(leaf).length, lessThanOrEqualTo(255));
+      expect(leaf, startsWith('.'));
+    }
+    expect(await target.readAsBytes(), [1, 2]);
+    expect(directory.listSync(), hasLength(2));
   });
 }
 

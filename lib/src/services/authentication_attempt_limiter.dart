@@ -118,7 +118,11 @@ final class AuthenticationAttemptLimiter {
   Future<void>? _loading;
   Future<void> _operationTail = Future<void>.value();
 
-  Future<void> get ready => _loading ??= _load();
+  Future<void> get ready =>
+      _loading ??= _load().catchError((Object error, StackTrace stack) {
+        _loading = null;
+        Error.throwWithStackTrace(error, stack);
+      });
 
   Duration? cachedRemainingForKey(String key, {DateTime? now}) {
     final record = _records[_hashKey(key)];

@@ -1,8 +1,13 @@
 import 'dart:async';
+
+import 'package:cipher_vault_toolbox/src/features/secure_communication/application/durable_job_ports.dart';
+import 'package:cipher_vault_toolbox/src/features/secure_communication/application/durable_job_runner.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:cipher_vault_toolbox/src/features/secure_communication/domain/communication_artifact.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/application/communication_direct_ports.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/application/communication_lan_ports.dart';
@@ -14,6 +19,44 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastru
 import 'package:cipher_vault_toolbox/src/ui/features/secure_communication/secure_communication_direct_panel.dart';
 
 void main() {
+  testWidgets('failed admission retries the same queued ciphertext once', (
+    tester,
+  ) async {
+    final artifact = SecureCommunicationArtifact(
+      kind: 'message',
+      generation: Uint8List.fromList(List.filled(16, 1)),
+      senderRole: 1,
+      slot: 1,
+      bytes: Uint8List.fromList([1, 2, 3]),
+    );
+    final endpoint = _Endpoint()..incoming = artifact.encode();
+    var checks = 0;
+    final received = <SecureCommunicationArtifact>[];
+    await tester.pumpWidget(
+      _page(
+        (_) async => endpoint,
+        [],
+        prepareReceive: (_) async {
+          if (++checks == 1) throw StateError('not ready');
+        },
+        onReceive: (value, dispatch) async {
+          dispatch();
+          received.add(value);
+        },
+      ),
+    );
+    await _open(tester);
+    for (final label in ['Receive queued ciphertext', 'Retry reception']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(checks, 2);
+    expect(endpoint.takes, 1);
+    expect(received.single.encode(), artifact.encode());
+    await tester.pumpWidget(const SizedBox());
+  });
+  _dispatchFailureTest();
   _drainAndCloseTests();
   _candidateConfigurationTests();
   _endpointOwnershipTests();
@@ -305,6 +348,10 @@ void _rendezvousTests() {
     await tester.tap(find.text('Wait and verify peer offer'));
     await tester.pumpAndSettle();
     expect(port.published, orderedEquals(utf8.encode('signed-local')));
+    await tester.ensureVisible(find.text('Close rendezvous room'));
+    await tester.tap(find.text('Close rendezvous room'));
+    await tester.pumpAndSettle();
+    expect(installed.last, isNotNull);
     expect(installed.whereType<SecureTransportAdapter>(), hasLength(1));
     await tester.pumpWidget(const SizedBox());
   });
@@ -449,6 +496,8 @@ Widget _page(
   bool Function()? isCurrent,
   Future<void> Function(Future<void> Function())? run,
   Future<void> Function(SecureTransportAdapter?)? onConfigured,
+  Future<void> Function(SecureCommunicationArtifact)? prepareReceive,
+  Future<void> Function(SecureCommunicationArtifact, VoidCallback)? onReceive,
 }) => MaterialApp(
   home: Scaffold(
     body: SingleChildScrollView(
@@ -463,7 +512,12 @@ Widget _page(
             (adapter) async {
               installed.add(adapter);
             },
-        onReceive: (_) async {},
+        prepareReceive: prepareReceive ?? (_) async {},
+        onReceive:
+            onReceive ??
+            (_, dispatch) async {
+              dispatch();
+            },
         factory: factory,
         rendezvousPort: rendezvousPort,
         onSelectRelay: onSelectRelay,
@@ -622,10 +676,68 @@ class _Endpoint implements CommunicationDirectEndpoint {
     String peerCode, {
     required String operationId,
   }) async {}
+  int takes = 0;
+  Uint8List? incoming;
   @override
-  Future<Uint8List?> take() async => null;
+  Future<Uint8List?> take() async {
+    takes++;
+    final bytes = incoming;
+    incoming = null;
+    return bytes;
+  }
+
   @override
   void close() {
     closed = true;
   }
+}
+
+void _dispatchFailureTest() {
+  testWidgets(
+    'failure before dispatch retries but an uncertain dispatch does not replay',
+    (tester) async {
+      final artifact = SecureCommunicationArtifact(
+        kind: 'message',
+        generation: Uint8List.fromList(List.filled(16, 1)),
+        senderRole: 1,
+        slot: 1,
+        bytes: Uint8List.fromList([1, 2, 3]),
+      );
+      final endpoint = _Endpoint()..incoming = artifact.encode();
+      var attempts = 0;
+      await tester.pumpWidget(
+        _page(
+          (_) async => endpoint,
+          [],
+          onReceive: (value, dispatch) async {
+            if (++attempts >= 2) dispatch();
+            if (attempts == 2) {
+              throw const SecureCommunicationDurableJobFailure(
+                operation:
+                    SecureCommunicationDurableJobOperation.applicationReceive,
+                status: SecureCommunicationDurableJobStatus.failed,
+                errorCode: 1,
+                commitOutcome: SecureCommunicationCommitOutcome.notCommitted,
+              );
+            }
+            throw StateError('failed');
+          },
+        ),
+      );
+      await _open(tester);
+      for (final label in [
+        'Receive queued ciphertext',
+        'Retry reception',
+        'Retry reception',
+        'Receive queued ciphertext',
+      ]) {
+        await tester.ensureVisible(find.text(label));
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      expect(attempts, 3);
+      expect(endpoint.takes, 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

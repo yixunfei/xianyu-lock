@@ -108,8 +108,9 @@ final class CryptoAndroidDocumentSave {
     required Future<_DocumentSaveReply?> cancelled,
     required bool Function() complete,
   }) async {
+    final _DocumentSaveReply? reply;
     try {
-      final reply = await Future.any<_DocumentSaveReply?>([
+      reply = await Future.any<_DocumentSaveReply?>([
         if (savedOutput == null)
           _send('writeSaveDestination', identity, {'bytes': bytes!})
         else
@@ -121,26 +122,33 @@ final class CryptoAndroidDocumentSave {
           }),
         cancelled,
       ]).timeout(writeTimeout);
-      if (reply?.status == 'cancelled' && reply?.name == null) {
-        complete();
-        return _cancelled;
-      }
-      if (reply?.status == 'verified' && complete()) {
-        return ToolboxPickerSaveResult(
-          outcome: ToolboxPickerSaveOutcome.committed,
-          displayedName: reply?.name ?? fileName,
-          platformCopyIrrevocable: true,
-        );
-      }
     } on Object {
       // After submitting bytes, a missing reply cannot rule out a write.
+      return _indeterminate;
     }
-    return const ToolboxPickerSaveResult(
-      outcome: ToolboxPickerSaveOutcome.indeterminate,
-      displayedName: null,
-      platformCopyIrrevocable: true,
-    );
+    if (reply?.status == 'failedBeforeWrite' && reply?.name == null) {
+      if (!complete()) return _cancelled;
+      throw const ToolboxCryptoException('Save source is unavailable.');
+    }
+    if (reply?.status == 'cancelled' && reply?.name == null) {
+      complete();
+      return _cancelled;
+    }
+    if (reply?.status == 'verified' && complete()) {
+      return ToolboxPickerSaveResult(
+        outcome: ToolboxPickerSaveOutcome.committed,
+        displayedName: reply?.name ?? fileName,
+        platformCopyIrrevocable: true,
+      );
+    }
+    return _indeterminate;
   }
+
+  static const _indeterminate = ToolboxPickerSaveResult(
+    outcome: ToolboxPickerSaveOutcome.indeterminate,
+    displayedName: null,
+    platformCopyIrrevocable: true,
+  );
 
   Future<_DocumentSaveReply> _send(
     String method,

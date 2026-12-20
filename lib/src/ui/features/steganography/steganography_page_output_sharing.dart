@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as path;
 
 import 'steganography_page_base.dart';
 import 'steganography_page_dependencies.dart';
@@ -33,7 +32,7 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
         saveLease: saveLease,
       );
       final saveResult = saved.result;
-      final baseName = saved.baseName;
+      final exportName = saved.exportName;
       if (saveResult.outcome ==
           ToolboxPickerSaveOutcome.cancelledBeforeCommit) {
         return;
@@ -44,7 +43,7 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
       }
       await _adoptTextCarrierSave(
         saveResult: saveResult,
-        baseName: baseName,
+        exportName: exportName,
         result: result,
         embed: embed,
         saveLease: saveLease,
@@ -70,16 +69,16 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
     }
   }
 
-  Future<({ToolboxPickerSaveResult result, String baseName})>
+  Future<({ToolboxPickerSaveResult result, SteganographyExportName exportName})>
   _saveTextCarrierOutput({
     required Uint8List result,
     required ToolboxSteganographyEmbedResult embed,
     required int saveLease,
   }) async {
-    final baseName = path.basenameWithoutExtension(
+    final exportName = SteganographyExportName(
       steganographySourceName ?? 'media',
+      suffix: '_stego',
     );
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
     final saved = await steganographySaveStegoBytesPurposeBound(
       saveLease: saveLease,
       purpose: 'steganography-text-carrier-export',
@@ -87,18 +86,18 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
         context,
         'cipher_vault.ui.save_stego_media.f5e69b4bf942',
       ),
-      fileName: '${baseName}_stego.${embed.outputExtension}',
+      fileName: exportName.suggested(embed.outputExtension),
       extension: embed.outputExtension,
       bytes: result,
       fallbackSegments: <String>['cipher_vault', 'steganography'],
-      fallbackFileName: '${baseName}_$timestamp.${embed.outputExtension}',
+      fallbackFileName: exportName.timestampedFallback(embed.outputExtension),
     );
-    return (result: saved, baseName: baseName);
+    return (result: saved, exportName: exportName);
   }
 
   Future<void> _adoptTextCarrierSave({
     required ToolboxPickerSaveResult saveResult,
-    required String baseName,
+    required SteganographyExportName exportName,
     required Uint8List result,
     required ToolboxSteganographyEmbedResult embed,
     required int saveLease,
@@ -113,7 +112,7 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
       if (steganographyExportFingerprintFile) {
         await steganographySaveFingerprintAfterCarrier(
           embed.fingerprint,
-          baseName: '${baseName}_stego',
+          exportName: exportName,
           saveLease: saveLease,
         );
         return;
@@ -140,7 +139,7 @@ mixin SteganographyPageOutputSharing<TConfig extends SteganographyPageConfig>
     if (steganographyExportFingerprintFile && isCurrent()) {
       await steganographySaveFingerprintAfterCarrier(
         embed.fingerprint,
-        baseName: '${baseName}_stego',
+        exportName: exportName,
         saveLease: saveLease,
       );
     }

@@ -9,6 +9,8 @@ const int authenticatorV1MaximumIssuerUtf8Bytes = 128;
 const int authenticatorV1MaximumAccountNameUtf8Bytes = 256;
 const int authenticatorV1MaximumBase32Utf8Bytes = 2048;
 
+const int authenticatorV1ExhaustedCounter = 0x7fffffffffffffff;
+
 enum AuthenticatorV1Type { totp, hotp }
 
 final class AuthenticatorV1AccountDraft {
@@ -34,6 +36,10 @@ final class AuthenticatorV1AccountDraft {
 }
 
 final class AuthenticatorV1Account {
+  bool get hotpExhausted =>
+      type == AuthenticatorV1Type.hotp &&
+      counter == authenticatorV1ExhaustedCounter;
+
   AuthenticatorV1Account({
     required Uint8List id,
     required this.revision,
@@ -293,7 +299,7 @@ final class AuthenticatorV1Session {
       throw ArgumentError.value(account.type, 'account.type');
     }
     final counter = account.counter!;
-    if (counter >= 0x7fffffffffffffff) {
+    if (counter >= authenticatorV1ExhaustedCounter) {
       throw StateError('Authenticator HOTP counter is exhausted.');
     }
     final seed = _inner.revealField(
@@ -448,7 +454,7 @@ final class AuthenticatorV1Session {
         (draft.type == AuthenticatorV1Type.hotp &&
             (draft.counter == null ||
                 draft.counter! < 0 ||
-                draft.counter! > 0x7fffffffffffffff ||
+                draft.counter! >= authenticatorV1ExhaustedCounter ||
                 draft.periodSeconds != null))) {
       throw ArgumentError('Authenticator account input is invalid.');
     }
@@ -469,7 +475,7 @@ final class AuthenticatorV1Session {
         (account.type == AuthenticatorV1Type.hotp &&
             (account.counter == null ||
                 account.counter! < 0 ||
-                account.counter! > 0x7fffffffffffffff ||
+                account.counter! > authenticatorV1ExhaustedCounter ||
                 account.periodSeconds != null))) {
       throw const FormatException('Authenticator account metadata is invalid.');
     }

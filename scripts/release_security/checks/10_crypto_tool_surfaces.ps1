@@ -501,7 +501,15 @@
     -Message 'Asymmetric decrypt must wipe a late plaintext result before releasing its permit.'
   Require-Text `
     -Path $asymmetricDecryptUiPath `
-    -Text 'allowMalformed: false' `
+    -Text 'decodePlaintextUtf8(completedBytes)' `
+    -Message 'Recipient text decrypt must use the strict plaintext decoder.'
+  Forbid-Text `
+    -Path 'lib/src/core/encoding/plaintext_utf8.dart' `
+    -Text 'allowMalformed: true' `
+    -Message 'The shared plaintext decoder must never replace malformed UTF-8.'
+  Require-Text `
+    -Path 'lib/src/core/encoding/plaintext_utf8.dart' `
+    -Text 'utf8.decode(bytes, allowMalformed: false)' `
     -Message 'Recipient text decrypt must reject malformed UTF-8 instead of displaying replacement plaintext.'
   Forbid-Text `
     -Path $asymmetricDecryptUiPath `

@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../../../../core/encoding/utf16_prefix.dart';
+import '../service/veracrypt_policy.dart'
+    show veracryptMaxFat32LongFileNameUnits;
 import 'veracrypt_fat32_errors.dart';
 
 @internal
@@ -62,7 +65,7 @@ class VeraCryptFatNamePlanner {
     if (name.isEmpty ||
         name == '.' ||
         name == '..' ||
-        name.length > 255 ||
+        name.length > veracryptMaxFat32LongFileNameUnits ||
         name.endsWith(' ') ||
         name.endsWith('.') ||
         _invalidLongNameCharacters.hasMatch(name)) {
@@ -165,7 +168,15 @@ String veracryptAllocateUniqueDisplayName(
   final stem = hasExtension ? requested.substring(0, dot) : requested;
   final extension = hasExtension ? requested.substring(dot) : '';
   for (var suffix = 2; suffix <= 9999; suffix += 1) {
-    final candidate = '$stem ($suffix)$extension';
+    final marker = ' ($suffix)';
+    final limit = veracryptMaxFat32LongFileNameUnits - marker.length;
+    final keepExtension = extension.length <= limit - 2;
+    final tail = keepExtension ? extension : '';
+    final prefix = utf16Prefix(
+      keepExtension ? stem : requested,
+      limit - tail.length,
+    );
+    final candidate = '$prefix$marker$tail';
     if (!occupiedFoldedNames.contains(candidate.toUpperCase())) {
       return candidate;
     }

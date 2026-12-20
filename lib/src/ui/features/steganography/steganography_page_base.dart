@@ -485,13 +485,13 @@ abstract interface class SteganographyPageProcessingOperations {
 
   Future<void> steganographySaveFingerprintAfterCarrier(
     ToolboxSteganographyCarrierFingerprint fingerprint, {
-    required String baseName,
+    required SteganographyExportName exportName,
     required int saveLease,
   });
 
   Future<ToolboxPickerSaveResult> steganographyWriteFingerprintFile(
     ToolboxSteganographyCarrierFingerprint fingerprint, {
-    required String baseName,
+    required SteganographyExportName exportName,
     required int saveLease,
   });
 
@@ -505,8 +505,6 @@ abstract interface class SteganographyPageProcessingOperations {
   Future<bool> steganographyVerifyExpectedFileFingerprint({
     required int operationEpoch,
   });
-
-  String steganographyFingerprintBaseName();
 
   bool steganographyIsCurrentStegoFingerprint(
     ToolboxSteganographyCarrierFingerprint fingerprint,

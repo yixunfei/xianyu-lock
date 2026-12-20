@@ -152,7 +152,8 @@ final class ToolboxVeraCryptImportCoordinator {
       final listing = await transaction.listDirectory(parentCluster);
       final existing = _findByName(listing.entries, path.last);
       if (existing != null) {
-        if (!existing.isDirectory) {
+        if (!existing.isDirectory ||
+            existing.displayName.toUpperCase() != path.last.toUpperCase()) {
           throw const ToolboxVeraCryptFat32Exception(
             ToolboxVeraCryptFat32ErrorCode.nameConflict,
           );
@@ -214,7 +215,12 @@ final class ToolboxVeraCryptImportCoordinator {
       _reportSourceOutcome(trace, source, outcome, 'created');
       return outcome;
     }
-    if (existing.isDirectory) {
+    // An 8.3 alias is reserved but does not identify a replacement target.
+    final aliasOnly =
+        existing.displayName.toUpperCase() != source.name.toUpperCase();
+    if (existing.isDirectory ||
+        (aliasOnly &&
+            conflictPolicy == ToolboxVeraCryptNameConflictPolicy.replace)) {
       throw const ToolboxVeraCryptFat32Exception(
         ToolboxVeraCryptFat32ErrorCode.nameConflict,
       );
@@ -319,7 +325,8 @@ final class ToolboxVeraCryptImportCoordinator {
   ) {
     final folded = name.toUpperCase();
     for (final entry in entries) {
-      if (entry.displayName.toUpperCase() == folded) {
+      if (entry.displayName.toUpperCase() == folded ||
+          entry.name.toUpperCase() == folded) {
         return entry;
       }
     }
@@ -332,7 +339,14 @@ final class ToolboxVeraCryptImportCoordinator {
   ) {
     return veracryptAllocateUniqueDisplayName(
       requested,
-      entries.map((entry) => entry.displayName.toUpperCase()),
+      entries
+          .expand(
+            (entry) => [
+              entry.displayName.toUpperCase(),
+              entry.name.toUpperCase(),
+            ],
+          )
+          .toSet(),
     );
   }
 
@@ -343,6 +357,11 @@ final class ToolboxVeraCryptImportCoordinator {
     if (sources.length > maximumSources ||
         directories.length > maximumDirectories) {
       throw const FormatException('VeraCrypt import batch is too large.');
+    }
+    for (final path in directories) {
+      if (!path.every(ToolboxVeraCryptImportSource.validComponent)) {
+        throw const FormatException('VeraCrypt directory name is invalid.');
+      }
     }
   }
 }

@@ -69,7 +69,10 @@ abstract class SecureCommunicationDurableState<T extends StatefulWidget>
 
   Future<Directory> Function() get supportDirectory;
   Future<void> importInvitation(SecureCommunicationArtifact artifact);
-  Future<void> receiveArtifact(SecureCommunicationArtifact artifact);
+  Future<void> receiveArtifact(
+    SecureCommunicationArtifact artifact, {
+    VoidCallback? beforeDispatch,
+  });
   CommunicationArtifactReceiver get receiver;
 
   Future<void> receiveExchangePayload(

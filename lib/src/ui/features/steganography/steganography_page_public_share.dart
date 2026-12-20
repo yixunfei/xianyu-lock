@@ -53,10 +53,42 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
     bool requirePng = false,
   }) async {
     final operationEpoch = steganographyOperationEpoch.begin();
-    final source = await _resolvePublicShareSource(fileMode: fileMode);
-    if (source == null || !steganographyIsOperationCurrent(operationEpoch)) {
+    final memory = fileMode
+        ? steganographyFileOutputBytes
+        : steganographyOutputBytes;
+    final result = fileMode
+        ? steganographyFileEmbedResult
+        : steganographyEmbedResult;
+    final pathResult = steganographyFilePathEmbedResult;
+    final path = steganographyFileOutputPath;
+    bool current() =>
+        steganographyIsOperationCurrent(operationEpoch) &&
+        identical(
+          memory,
+          fileMode ? steganographyFileOutputBytes : steganographyOutputBytes,
+        ) &&
+        identical(
+          result,
+          fileMode ? steganographyFileEmbedResult : steganographyEmbedResult,
+        ) &&
+        (!fileMode ||
+            (identical(pathResult, steganographyFilePathEmbedResult) &&
+                path == steganographyFileOutputPath));
+    late final _SteganographyPublicShareSource source;
+    try {
+      source = await _resolvePublicShareSource(fileMode: fileMode);
+    } on _ShareSourceError catch (error) {
+      if (current()) _setSteganographyShareError(error.key);
+      return;
+    } on Object {
+      if (current()) {
+        _setSteganographyShareError(
+          'toolbox.crypto.public_share.file_unavailable',
+        );
+      }
       return;
     }
+    if (!current() || !_isPublicShareSourceCurrent(source)) return;
     if (requirePng && source.extension != 'png') {
       _setSteganographyShareError(
         'toolbox.crypto.content_media.share_need_png',
@@ -66,7 +98,7 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
     final providerInfo = ToolboxPublicShareService.providerInfo(provider);
     final confirmed = await _confirmPublicUpload(providerInfo);
     if (confirmed != true ||
-        !steganographyIsOperationCurrent(operationEpoch) ||
+        !current() ||
         !_isPublicShareSourceCurrent(source)) {
       return;
     }
@@ -261,7 +293,7 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
     }
   }
 
-  Future<_SteganographyPublicShareSource?> _resolvePublicShareSource({
+  Future<_SteganographyPublicShareSource> _resolvePublicShareSource({
     required bool fileMode,
   }) async {
     if (fileMode) {
@@ -276,8 +308,7 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
       if (extension == null ||
           extension.isEmpty ||
           expectedOutputBytes == null) {
-        _setSteganographyShareError('toolbox.crypto.public_share.no_output');
-        return null;
+        throw const _ShareSourceError('toolbox.crypto.public_share.no_output');
       }
       final fileName = _replaceOutputExtension(
         steganographyStegoFileOutputName(),
@@ -296,20 +327,19 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
       }
       final outputPath = steganographyFileOutputPath;
       if (outputPath == null || outputPath.trim().isEmpty || kIsWeb) {
-        _setSteganographyShareError('toolbox.crypto.public_share.no_output');
-        return null;
+        throw const _ShareSourceError('toolbox.crypto.public_share.no_output');
       }
       final type = await FileSystemEntity.type(outputPath, followLinks: false);
       if (type != FileSystemEntityType.file) {
-        _setSteganographyShareError(
+        throw const _ShareSourceError(
           'toolbox.crypto.public_share.file_unavailable',
         );
-        return null;
       }
       final sizeBytes = await File(outputPath).length();
       if (sizeBytes <= 0 || sizeBytes != expectedOutputBytes) {
-        _setSteganographyShareError('toolbox.crypto.public_share.file_changed');
-        return null;
+        throw const _ShareSourceError(
+          'toolbox.crypto.public_share.file_changed',
+        );
       }
       return _SteganographyPublicShareSource(
         fileMode: true,
@@ -327,8 +357,7 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
         bytes == null ||
         extension == null ||
         extension.isEmpty) {
-      _setSteganographyShareError('toolbox.crypto.public_share.no_output');
-      return null;
+      throw const _ShareSourceError('toolbox.crypto.public_share.no_output');
     }
     return _SteganographyPublicShareSource(
       fileMode: false,
@@ -434,4 +463,9 @@ mixin SteganographyPagePublicShare<TConfig extends SteganographyPageConfig>
       _ => 'application/octet-stream',
     };
   }
+}
+
+final class _ShareSourceError implements Exception {
+  const _ShareSourceError(this.key);
+  final String key;
 }

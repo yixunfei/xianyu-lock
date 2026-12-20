@@ -1113,7 +1113,9 @@ extension _DurableWorkspacePresentation on _DurablePanelState {
                 generation: generation,
                 run: (action) => _run(action),
                 onConfigured: _bindDirectTransport,
-                onReceive: receiver.accept,
+                prepareReceive: receiver.prepare,
+                onReceive: (artifact, beforeDispatch) =>
+                    receiveArtifact(artifact, beforeDispatch: beforeDispatch),
                 rendezvousPort: widget.rendezvousPort,
                 onSelectRelay: widget.onSelectRelay == null
                     ? null

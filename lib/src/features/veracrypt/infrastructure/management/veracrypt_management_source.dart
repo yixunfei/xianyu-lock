@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +7,7 @@ import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native_sh
     as crypto;
 
 import '../service/veracrypt_contracts.dart';
+import '../service/veracrypt_policy.dart';
 import 'veracrypt_management_diagnostics.dart';
 
 final class ToolboxVeraCryptImportSource {
@@ -20,7 +20,23 @@ final class ToolboxVeraCryptImportSource {
     required this.trace,
     required this.sourceIndex,
   });
-  static const int maximumFileBytes = 0xffffffff;
+  static const int maximumFileBytes = veracryptMaxFat32ReadBytes;
+
+  static bool validComponent(String value) {
+    if (value.length > veracryptMaxCreateFileNameUtf8Bytes ||
+        value != value.trim() ||
+        value.endsWith('.') ||
+        value.contains(RegExp(r'[<>:"|?*\uffff]'))) {
+      return false;
+    }
+    try {
+      veracryptValidateCreateFileNameResource(value);
+      return true;
+    } on ArgumentError {
+      return false;
+    }
+  }
+
   static const int hashChunkBytes = 256 * 1024;
   static final ToolboxVeraCryptManagementTrace _fallbackTrace =
       ToolboxVeraCryptManagementDiagnostics.disabled().start('source-bind');
@@ -322,14 +338,7 @@ Future<String> _hashHandle(
 void _validateDisplayComponents(String name, List<String> parents) {
   final values = <String>[...parents, name];
   if (values.any(
-    (value) =>
-        value.isEmpty ||
-        value != value.trim() ||
-        value == '.' ||
-        value == '..' ||
-        value.contains('/') ||
-        value.contains(r'\') ||
-        utf8.encode(value).length > 255,
+    (value) => !ToolboxVeraCryptImportSource.validComponent(value),
   )) {
     throw const FormatException('VeraCrypt import source name is invalid.');
   }

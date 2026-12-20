@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../core/security/sensitive_bytes.dart';
+import '../../core/encoding/utf16_prefix.dart';
 
 import 'package:path/path.dart' as path;
 import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native_random.dart';
@@ -47,11 +48,11 @@ final class ImageToWebFileNames {
       return safe;
     }
     final dot = safe.lastIndexOf('.');
-    if (dot > 0 && dot < safe.length - 1) {
+    if (dot > 0 && dot < safe.length - 1 && safe.length - dot <= 17) {
       final extension = safe.substring(dot);
       final baseLimit = 160 - extension.length;
-      return '${safe.substring(0, baseLimit)}$extension';
+      return '${utf16Prefix(safe, baseLimit)}$extension';
     }
-    return safe.substring(0, 160);
+    return utf16Prefix(safe, 160).replaceFirst(RegExp(r'[. ]+$'), '');
   }
 }

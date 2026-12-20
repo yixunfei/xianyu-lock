@@ -65,34 +65,7 @@ void _registerLifecycleTests() {
 }
 
 void _registerRoomLifecycleTests() {
-  test(
-    'controller binds room to admission and retains exact peer offer',
-    () async {
-      final port = _Port();
-      final controller = CommunicationRendezvousController(
-        port: port,
-        revalidate: () async {},
-        isCurrent: () => true,
-      );
-      await controller.createRoom(
-        admission: _Admission(),
-        sessionBinding: _digest(),
-      );
-      expect(controller.phase, CommunicationRendezvousPhase.roomReady);
-      expect(port.createdDigest, orderedEquals(_digest()));
-      final offer = Uint8List.fromList([7, 8, 9]);
-      await controller.publishOffer(offer);
-      final returned = await controller.waitForPeerOffer();
-      expect(returned, orderedEquals(offer));
-      returned[0] = 0;
-      expect(controller.peerOffer, orderedEquals(offer));
-      expect(controller.phase, CommunicationRendezvousPhase.peerOfferReady);
-      expect(controller.peerCredentials, isNotNull);
-      await controller.dispose();
-      expect(port.closed, isTrue);
-    },
-  );
-
+  _oneTimeOfferTests();
   test('late room after disposal is closed and never adopted', () async {
     final roomReady = Completer<CommunicationRendezvousRoom>();
     final port = _Port(roomFuture: roomReady.future);
@@ -323,4 +296,66 @@ final class _Port implements CommunicationRendezvousPort {
 
   @override
   void cancelPending() {}
+}
+
+void _oneTimeOfferTests() {
+  test('receiving first still permits exactly one publication', () async {
+    final port = _Port();
+    final controller = CommunicationRendezvousController(
+      port: port,
+      revalidate: () async {},
+      isCurrent: () => true,
+    );
+    addTearDown(controller.dispose);
+    await controller.createRoom(
+      admission: _Admission(),
+      sessionBinding: _digest(),
+    );
+    await controller.waitForPeerOffer();
+    expect(controller.canPublish, isTrue);
+    expect(controller.canWait, isFalse);
+    await controller.publishOffer(Uint8List.fromList([1, 2]));
+    expect(controller.canPublish, isFalse);
+    expect(controller.canWait, isFalse);
+    expect(port.closedRooms, isEmpty);
+  });
+  test(
+    'controller binds room to admission and retains exact peer offer',
+    () async {
+      final port = _Port();
+      final controller = CommunicationRendezvousController(
+        port: port,
+        revalidate: () async {},
+        isCurrent: () => true,
+      );
+      await controller.createRoom(
+        admission: _Admission(),
+        sessionBinding: _digest(),
+      );
+      expect(controller.phase, CommunicationRendezvousPhase.roomReady);
+      expect(port.createdDigest, orderedEquals(_digest()));
+      final offer = Uint8List.fromList([7, 8, 9]);
+      await controller.publishOffer(offer);
+      final returned = await controller.waitForPeerOffer();
+      expect(returned, orderedEquals(offer));
+      returned[0] = 0;
+      expect(controller.peerOffer, orderedEquals(offer));
+      expect(controller.phase, CommunicationRendezvousPhase.peerOfferReady);
+      expect(controller.canWait, isFalse);
+      expect(controller.canPublish, isFalse);
+      await expectLater(
+        controller.publishOffer(offer),
+        throwsA(isA<CommunicationRendezvousControllerException>()),
+      );
+      await expectLater(
+        controller.waitForPeerOffer(),
+        throwsA(isA<CommunicationRendezvousControllerException>()),
+      );
+      expect(controller.open, isTrue);
+      expect(port.closed, isFalse);
+      expect(controller.peerCredentials, isNotNull);
+      await controller.dispose();
+      expect(port.closed, isTrue);
+    },
+  );
 }

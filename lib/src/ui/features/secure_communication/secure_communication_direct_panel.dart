@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../features/secure_communication/application/communication_direct_ports.dart';
+import '../../../features/secure_communication/application/durable_job_ports.dart';
+import '../../../features/secure_communication/application/durable_job_runner.dart';
 import '../../../features/secure_communication/application/communication_rendezvous_configuration.dart';
 import '../../../features/secure_communication/application/communication_rendezvous_controller.dart';
 import '../../../features/secure_communication/application/communication_rendezvous_ports.dart';
@@ -19,6 +21,7 @@ import '../../../features/secure_communication/infrastructure/transport/secure_d
 import '../../../features/secure_communication/infrastructure/transport/secure_transport_registry.dart';
 import '../../../services/toolbox_secure_clipboard.dart';
 import '../../shared/sensitive_clipboard_coordinator.dart';
+import 'pending_ciphertext_dialog.dart';
 import 'secure_communication_status_banner.dart';
 
 /// A foreground, explicitly configured Internet route for an established MLS
@@ -31,6 +34,7 @@ final class SecureCommunicationDirectPanel extends StatefulWidget {
     required this.generation,
     required this.run,
     required this.onConfigured,
+    required this.prepareReceive,
     required this.onReceive,
     this.factory = createCommunicationDirectEndpoint,
     this.rendezvousPort,
@@ -45,7 +49,14 @@ final class SecureCommunicationDirectPanel extends StatefulWidget {
   final Uint8List? generation;
   final Future<void> Function(Future<void> Function()) run;
   final Future<void> Function(SecureTransportAdapter?) onConfigured;
-  final Future<void> Function(SecureCommunicationArtifact) onReceive;
+
+  /// Read-only admission. Only a failure before dispatch may be retried locally.
+  final Future<void> Function(SecureCommunicationArtifact) prepareReceive;
+  final Future<void> Function(
+    SecureCommunicationArtifact,
+    VoidCallback beforeDispatch,
+  )
+  onReceive;
   final CommunicationDirectFactory factory;
 
   /// Optional explicitly configured rendezvous service. The panel owns and
@@ -69,6 +80,7 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
   CommunicationDirectAddressMode _mode =
       CommunicationDirectAddressMode.configured;
   CommunicationDirectEndpoint? _endpoint;
+  SecureCommunicationArtifact? _pending;
   SecureDirectQuicTransportAdapter? _adapter;
   String? _notice;
   bool _noticeError = false;
@@ -294,51 +306,21 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     if (mounted) setState(() {});
   }
 
-  Future<void> _receive() => _run(() async {
-    final endpoint = _endpoint!;
-    final token = _ownership;
-    final bytes = await endpoint.take();
-    if (!_current(token) || !identical(endpoint, _endpoint)) return;
-    if (bytes == null) {
-      if (mounted) {
-        _showNotice(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.direct_panel.no_ciphertext_is_queued',
-          ),
-        );
-      }
-      return;
+  Future<void> _discardPending() async {
+    final current = _pending;
+    final discard = await confirmDiscardPendingCiphertext(context);
+    if (mounted && discard == true && identical(current, _pending) && !_busy) {
+      setState(() => _pending = null);
     }
-    final artifact = SecureCommunicationArtifact.decode(bytes);
-    if (!listEquals(artifact.generation, widget.generation)) {
-      throw const FormatException('Session mismatch.');
-    }
-    await widget.onReceive(artifact);
-    if (mounted) {
-      _showNotice(
-        _i18n.t(
-          'toolbox.crypto.secure_communication.direct_panel.submitted_for_native_mls_verification_and_durable_receipt',
-        ),
-      );
-    }
-  });
+  }
 
-  String _rendezvousPhaseLabel(
-    CommunicationRendezvousPhase phase,
-  ) => switch (phase) {
-    CommunicationRendezvousPhase.idle => _i18n.t(
-      'toolbox.crypto.secure_communication.direct_panel.not_opened',
-    ),
-    CommunicationRendezvousPhase.roomReady => _i18n.t(
-      'toolbox.crypto.secure_communication.direct_panel.rendezvous_room_ready',
-    ),
-    CommunicationRendezvousPhase.offerPublished => _i18n.t(
-      'toolbox.crypto.secure_communication.direct_panel.connection_offer_published',
-    ),
-    CommunicationRendezvousPhase.peerOfferReady => _i18n.t(
-      'toolbox.crypto.secure_communication.direct_panel.peer_connection_offer_ready',
-    ),
-  };
+  Future<void> _closeRoom() async {
+    final controller = _rendezvous;
+    if (controller == null) return;
+    _rendezvousCredentials.clear();
+    await controller.closeRoom();
+    if (mounted && identical(_rendezvous, controller)) setState(() {});
+  }
 
   Future<void> _closeRequested() async {
     final token = _ownership;
@@ -392,6 +374,7 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     _timer = null;
     _endpoint?.close();
     _endpoint = null;
+    _pending = null;
     _adapter = null;
     _rendezvousCredentials.clear();
     _remaining = 0;
@@ -448,6 +431,7 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _endpoint?.close();
+    _pending = null;
     _listen.dispose();
     _address.dispose();
     _stunServers.dispose();
@@ -533,6 +517,59 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
 }
 
 /// Exchanges signed offers through the configured rendezvous service.
+extension _DirectReception on _DirectPanelState {
+  Future<void> _receive() => _run(() async {
+    final endpoint = _endpoint!;
+    final token = _ownership;
+    var artifact = _pending;
+    if (artifact == null) {
+      final bytes = await endpoint.take();
+      if (!_current(token) || !identical(endpoint, _endpoint)) return;
+      if (bytes == null) {
+        _showNotice(
+          _i18n.t(
+            'toolbox.crypto.secure_communication.direct_panel.no_ciphertext_is_queued',
+          ),
+        );
+        return;
+      }
+      artifact = SecureCommunicationArtifact.decode(bytes);
+      if (!listEquals(artifact.generation, widget.generation)) {
+        throw const FormatException('Session mismatch.');
+      }
+      _pending = artifact;
+    }
+    await widget.prepareReceive(artifact);
+    if (!_current(token) || !identical(_pending, artifact)) return;
+    try {
+      await widget.onReceive(artifact, () {
+        if (!_current(token) || !identical(_pending, artifact)) {
+          throw StateError('Direct session changed.');
+        }
+        // An uncertain dispatch belongs to the durable recovery workflow.
+        _pending = null;
+      });
+    } on SecureCommunicationDurableJobFailure catch (failure) {
+      if (_current(token) &&
+          !failure.requiresRecovery &&
+          failure.commitOutcome ==
+              SecureCommunicationCommitOutcome.notCommitted) {
+        // The next click must still pass admission and the recovery barrier.
+        _pending = artifact;
+      }
+      rethrow;
+    }
+    if (_current(token)) {
+      _pending = null;
+      _showNotice(
+        _i18n.t(
+          'toolbox.crypto.secure_communication.direct_panel.submitted_for_native_mls_verification_and_durable_receipt',
+        ),
+      );
+    }
+  });
+}
+
 extension _DirectRendezvousOperations on _DirectPanelState {
   Future<void> _createRendezvousRoom() => _run(() async {
     final token = _ownership;
@@ -783,6 +820,23 @@ extension _DirectConfigurationPresentation on _DirectPanelState {
 }
 
 extension _DirectConnectionPresentation on _DirectPanelState {
+  String _rendezvousPhaseLabel(
+    CommunicationRendezvousPhase phase,
+  ) => switch (phase) {
+    CommunicationRendezvousPhase.idle => _i18n.t(
+      'toolbox.crypto.secure_communication.direct_panel.not_opened',
+    ),
+    CommunicationRendezvousPhase.roomReady => _i18n.t(
+      'toolbox.crypto.secure_communication.direct_panel.rendezvous_room_ready',
+    ),
+    CommunicationRendezvousPhase.offerPublished => _i18n.t(
+      'toolbox.crypto.secure_communication.direct_panel.connection_offer_published',
+    ),
+    CommunicationRendezvousPhase.peerOfferReady => _i18n.t(
+      'toolbox.crypto.secure_communication.direct_panel.peer_connection_offer_ready',
+    ),
+  };
+
   List<Widget> _connectionFields() => [
     ExpansionTile(
       title: Text(
@@ -836,10 +890,21 @@ extension _DirectConnectionPresentation on _DirectPanelState {
           onPressed: _ready ? _receive : null,
           child: Text(
             _i18n.t(
-              'toolbox.crypto.secure_communication.direct_panel.receive_queued_ciphertext',
+              _pending == null
+                  ? 'toolbox.crypto.secure_communication.direct_panel.receive_queued_ciphertext'
+                  : 'toolbox.crypto.secure_communication.lan_panel.retry_reception',
             ),
           ),
         ),
+        if (_pending != null)
+          TextButton(
+            onPressed: _ready ? _discardPending : null,
+            child: Text(
+              _i18n.t(
+                'toolbox.crypto.secure_communication.lan_panel.discard_this_ciphertext',
+              ),
+            ),
+          ),
       ],
     ),
   ];
@@ -909,8 +974,8 @@ extension _DirectConnectionPresentation on _DirectPanelState {
 
   Widget _rendezvousActions(CommunicationRendezvousController controller) {
     final canCreate = _ready && _endpoint != null && !controller.open;
-    final canPublish = _ready && _endpoint != null && controller.open;
-    final canWait = _ready && controller.open && _endpoint != null;
+    final canPublish = _ready && _endpoint != null && controller.canPublish;
+    final canWait = _ready && controller.canWait && _endpoint != null;
     final canAdopt = _ready && _endpoint != null && !controller.open;
     return Wrap(
       spacing: 8,
@@ -949,9 +1014,7 @@ extension _DirectConnectionPresentation on _DirectPanelState {
           ),
         ),
         OutlinedButton(
-          onPressed: controller.open || controller.busy
-              ? _closeRequested
-              : null,
+          onPressed: controller.open || controller.busy ? _closeRoom : null,
           child: Text(
             _i18n.t(
               'toolbox.crypto.secure_communication.direct_panel.close_rendezvous_room',

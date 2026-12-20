@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../../../core/encoding/plaintext_utf8.dart';
 import '../../../features/steganography/infrastructure/steganography_security_work.dart';
 import '../../../features/steganography/infrastructure/steganography_workers.dart';
 import '../../../services/toolbox_crypto_service.dart';
@@ -64,7 +64,7 @@ final class SteganographyPreparedDecryptController {
       config.validateCurrent();
       try {
         return ToolboxSteganographyRevealResult(
-          text: utf8.decode(decrypted.bytes),
+          text: decodePlaintextUtf8(decrypted.bytes),
           encryption: decrypted.encryption,
           strength: decrypted.strength,
           payloadBytes: decrypted.payloadBytes,

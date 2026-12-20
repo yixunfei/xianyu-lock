@@ -12,7 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from store import MAX_OBJECT_BYTES, effective_time, install_clock, route_digest
+from store import MAX_OBJECT_BYTES, connect_store, effective_time, install_clock, route_digest
 
 MAX_LIFETIME = 600
 MAX_GRANTS = 4096
@@ -97,11 +97,7 @@ class RelayStore:
             connection.execute("CREATE INDEX IF NOT EXISTS grants_active ON grants(expires, size) WHERE state != 2")
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=FULL")
-        connection.execute("PRAGMA busy_timeout=2000")
-        return connection
+        return connect_store(self.path)
 
     def provision(self, *, sender_binding: str, recipient_binding: str,
                   generation: str, size: int, lifetime: int) -> tuple[dict, dict]:
@@ -124,7 +120,8 @@ class RelayStore:
             if count >= MAX_GRANTS or reserved + size > MAX_RESERVED_BYTES:
                 raise ValueError("Relay capacity exhausted")
             connection.execute(
-                "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)",
+                "INSERT INTO grants(route, sender, recipient, sender_binding, recipient_binding, "
+                "generation, size, expires, state, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)",
                 (route_digest(route), _token_digest(sender), _token_digest(recipient),
                  sender_scope, recipient_scope, generation_bytes, size, expires))
             connection.commit()

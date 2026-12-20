@@ -47,6 +47,17 @@ String? communicationChannelError(Object error, {required AppI18n i18n}) {
       'toolbox.crypto.secure_communication.channel_status.transfer_or_cleanup_unconfirmed_retain_original_ciphertext_and',
     );
   }
+  if (error is SecureTransportLengthMismatch) {
+    return switch (error.kind) {
+      SecureTransportKind.relay => i18n.t(
+        'toolbox.crypto.secure_communication.channel_status.relay_length_mismatch',
+      ),
+      SecureTransportKind.mailbox => i18n.t(
+        'toolbox.crypto.secure_communication.channel_status.mailbox_length_mismatch',
+      ),
+      _ => null,
+    };
+  }
   if (error is SecureMailboxException) {
     return switch (error.code) {
       SecureMailboxFailureCode.notFound => i18n.t(

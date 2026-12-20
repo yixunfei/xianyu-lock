@@ -570,7 +570,7 @@ fn native_import_is_atomic_and_skips_duplicate_account_urls() {
     ));
     let mut file = std::fs::File::create(&path).unwrap();
     file.write_all(
-            b"name,url,username,password,note\nDuplicate,http://example.com/login?from=browser,ALICE,new-secret,skip\nNew,https://new.example,bob,bob-secret,hello\n",
+            b"name,url,username,password,note\nDuplicate,https://EXAMPLE.com/login,ALICE,new-secret,skip\nNew,https://new.example,bob,bob-secret,hello\n",
         )
         .unwrap();
     drop(file);
@@ -630,7 +630,24 @@ fn import_duplicate_key_ignores_blank_identity_and_scheme_case() {
     assert!(is_duplicate_import(
         &records,
         "ALICE",
-        "HTTPS://EXAMPLE.COM/login?from=browser",
+        "HTTPS://EXAMPLE.COM/login",
+    ));
+    for url in [
+        "https://example.com/Login",
+        "https://example.com/login?tenant=1",
+        "https://example.com/login#tenant",
+        "https://example.com/login/",
+        "http://example.com/login",
+    ] {
+        assert!(!is_duplicate_import(&records, "alice", url));
+    }
+    assert!(!is_duplicate_import(
+        &[format::Record {
+            url: Zeroizing::new(String::new()),
+            ..records[0].clone()
+        }],
+        "alice",
+        "",
     ));
     assert!(!is_duplicate_import(&records, "", ""));
     assert!(!is_duplicate_import(

@@ -235,6 +235,7 @@ abstract class PasswordVaultV1PageState<TWidget extends StatefulWidget>
     required FutureOr<void> Function(PasswordVaultV1PageMutationLease lease)
     mutate,
     bool Function()? shouldCommit,
+    PasswordVaultV1UserStatus Function()? resultStatus,
     String busyKey = 'toolbox.crypto.common.working',
   });
   PasswordVaultV1PageMutationContext passwordVaultV1CaptureMutationContext(

@@ -53,7 +53,7 @@ mixin PasswordVaultV1PagePlainImport<TWidget extends StatefulWidget>
         return;
       }
       PasswordVaultV1ImportResult? importResult;
-      final commit = await passwordVaultV1RunSerializedCommit(
+      await passwordVaultV1RunSerializedCommit(
         expectedSession: session,
         successKey: 'toolbox.crypto.password_vault.v1_plain_import_success',
         mutate: (lease) async {
@@ -63,11 +63,8 @@ mixin PasswordVaultV1PagePlainImport<TWidget extends StatefulWidget>
           );
         },
         shouldCommit: () => (importResult?.imported ?? 0) > 0,
-      );
-      if ((commit.fileWasCommitted || commit.wasUnchanged) &&
-          importResult != null) {
-        passwordVaultV1ShowMessage(
-          'toolbox.crypto.password_vault.v1_plain_import_result',
+        resultStatus: () => PasswordVaultV1UserStatus(
+          messageKey: 'toolbox.crypto.password_vault.v1_plain_import_result',
           params: <String, Object?>{
             'imported': importResult!.imported,
             'duplicates': importResult!.duplicates,
@@ -76,8 +73,8 @@ mixin PasswordVaultV1PagePlainImport<TWidget extends StatefulWidget>
           kind: importResult!.invalid > 0
               ? PasswordVaultV1StatusKind.warning
               : PasswordVaultV1StatusKind.success,
-        );
-      }
+        ),
+      );
     } on ToolboxCryptoException catch (error) {
       if (error.message ==
           'Selected file provider does not expose a native file path.') {

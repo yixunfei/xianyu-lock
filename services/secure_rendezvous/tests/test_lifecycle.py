@@ -1,6 +1,7 @@
 """Bounded lifecycle regressions without retaining historical tombstone rows."""
 import base64
 import concurrent.futures
+from contextlib import closing
 import sqlite3
 import tempfile
 import time
@@ -80,6 +81,67 @@ class RendezvousLifecycleTests(unittest.TestCase):
         db.close()
         with self.assertRaises(ValueError):
             RendezvousStore(other)
+
+    def test_failed_commit_rolls_back_success_and_rejection_without_replay(self):
+        db = self.store._db
+        for mode in ("WAL", "DELETE"):
+            db.execute(f"PRAGMA journal_mode={mode}")
+            db.execute("PRAGMA busy_timeout=0")
+            for binding in (self.digest, b""):
+                with self.subTest(mode=mode, rejected=not binding):
+                    before = db.execute("SELECT count(*) FROM rooms").fetchone()
+                    with closing(sqlite3.connect(self.path)) as reader:
+                        if mode == "DELETE":
+                            reader.execute("BEGIN")
+                            reader.execute("SELECT * FROM rooms").fetchall()
+                        else:
+                            db.set_authorizer(lambda op, arg, *_: sqlite3.SQLITE_DENY
+                                              if op == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT"
+                                              else sqlite3.SQLITE_OK)
+                        try:
+                            with self.assertRaises(sqlite3.DatabaseError):
+                                self.store.create(binding)
+                        finally:
+                            db.set_authorizer(None)
+                    self.assertFalse(db.in_transaction)
+                    self.assertEqual(db.execute("SELECT count(*) FROM rooms").fetchone(), before)
+                    self.store.create(self.digest)
+                    self.store.create(self.digest)
+                    self.assertEqual(db.execute("SELECT count(*) FROM rooms").fetchone()[0], before[0] + 2)
+
+    def test_failed_rollback_disables_connection_and_preserves_commit_error(self):
+        db = self.store._db
+        attempts = []
+
+        def deny_end(op, arg, *_):
+            if op == sqlite3.SQLITE_TRANSACTION and arg in ("COMMIT", "ROLLBACK"):
+                attempts.append(arg)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        db.set_authorizer(deny_end)
+        with self.assertRaises(sqlite3.DatabaseError) as failure:
+            self.store.create(self.digest)
+        self.assertEqual(failure.exception.sqlite_errorcode, sqlite3.SQLITE_AUTH)
+        self.assertEqual(attempts, ["COMMIT", "ROLLBACK"])
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+        with closing(RendezvousStore(self.path)) as reopened:
+            self.assertEqual(reopened._db.execute("SELECT count(*) FROM rooms").fetchone(), (0,))
+
+    def test_failed_schema_setup_releases_write_lock_immediately(self):
+        other = self.path.with_name("incomplete.db")
+        with closing(sqlite3.connect(other)) as db:
+            db.execute("CREATE TABLE allocation_state(id INTEGER PRIMARY KEY)")
+        # Keep the traceback (and partially initialized store) alive during the probe.
+        try:
+            RendezvousStore(other)
+        except sqlite3.OperationalError:
+            with closing(sqlite3.connect(other, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                self.assertIsNone(writer.execute("SELECT 1 FROM sqlite_master WHERE name='rooms'").fetchone())
+        else:
+            self.fail("incomplete allocation state accepted")
 
 
 if __name__ == '__main__':

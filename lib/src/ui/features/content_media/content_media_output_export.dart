@@ -1,5 +1,7 @@
 import 'package:path/path.dart' as path;
 
+import '../../../core/encoding/published_file_name.dart';
+
 import 'content_media_page_dependencies.dart';
 
 Future<ContentMediaExportResultForTesting> writeContentMediaExportBytes({
@@ -116,11 +118,11 @@ Future<String> resolveContentMediaNativeExportTarget({
   }
 
   final safeName = sanitizeCryptoFallbackFileName(fallbackFileName);
-  final extension = path.extension(safeName);
-  final stem = path.basenameWithoutExtension(safeName);
   for (var suffix = 0; suffix < 10000; suffix += 1) {
     throwIfContentMediaWorkCancelled(cancellationToken);
-    final candidateName = suffix == 0 ? safeName : '$stem-$suffix$extension';
+    final candidateName = suffix == 0
+        ? safeName
+        : fitPublishedFileName(safeName, suffix: '-$suffix');
     final candidate = path.join(exportDirectory.path, candidateName);
     final type = await FileSystemEntity.type(candidate, followLinks: false);
     if (type == FileSystemEntityType.notFound) {

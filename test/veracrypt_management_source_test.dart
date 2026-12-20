@@ -2,6 +2,9 @@
 library;
 
 import 'dart:io';
+
+import 'package:cipher_vault_toolbox/src/features/veracrypt/infrastructure/fat32/veracrypt_fat_name.dart';
+
 import 'dart:typed_data';
 
 import 'package:cipher_vault_toolbox/src/features/veracrypt/infrastructure/management/veracrypt_management_source.dart';
@@ -17,6 +20,42 @@ void main() {
   tearDown(() async {
     if (await root.exists()) {
       await root.delete(recursive: true);
+    }
+  });
+
+  test(
+    'preflight enforces byte budgets before hashing or journaling',
+    () async {
+      final file = File('${root.path}/large.bin');
+      final handle = await file.open(mode: FileMode.write);
+      await handle.truncate(64 * 1024 * 1024 + 1);
+      await handle.close();
+      expect(ToolboxVeraCryptImportSource.maximumFileBytes, 64 * 1024 * 1024);
+      await expectLater(
+        ToolboxVeraCryptImportSource.bind(file: file, name: 'large.bin'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(ToolboxVeraCryptImportSource.validComponent('中' * 85), isTrue);
+      expect(
+        ToolboxVeraCryptImportSource.validComponent('${'中' * 84}.txt'),
+        isFalse,
+      );
+      expect(ToolboxVeraCryptImportSource.validComponent('😀' * 63), isTrue);
+      expect(ToolboxVeraCryptImportSource.validComponent('😀' * 64), isFalse);
+    },
+  );
+
+  test('keep both respects FAT units as the counter grows', () {
+    final names = <String>{};
+    for (var n = 2; n <= 10; n++) {
+      final name = veracryptAllocateUniqueDisplayName(
+        '${'x' * 245}😀xxx.png',
+        names,
+      );
+      expect(name, endsWith(' ($n).png'));
+      expect(name.length, lessThanOrEqualTo(255));
+      expect(String.fromCharCodes(name.runes), name);
+      expect(names.add(name.toUpperCase()), isTrue);
     }
   });
 

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:path/path.dart' as path;
+
 import 'file_crypto_export_contracts.dart';
 import 'file_crypto_page_dependencies.dart';
 
@@ -103,7 +105,7 @@ final class _FileCryptoExportTransaction {
     _checkCancelled();
     pending = Platform.isAndroid || Platform.isIOS
         ? await fileCryptoMobilePendingFile(target: target, token: token)
-        : File('${target.path}.pending.$token');
+        : File(path.join(target.parent.path, '.cvt.pending.$token'));
     _checkCancelled();
   }
 
@@ -220,7 +222,9 @@ final class _FileCryptoExportTransaction {
             FileSystemEntityType.file) {
       throw const ToolboxCryptoException('Output file already exists.');
     }
-    replacedBackup = File('${target.path}.replaced.$token');
+    replacedBackup = File(
+      path.join(target.parent.path, '.cvt.replaced.$token'),
+    );
     if (await FileSystemEntity.type(replacedBackup!.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
       throw const ToolboxCryptoException('Output file cannot be created.');

@@ -76,17 +76,18 @@ final class _ChannelPanelState extends State<SecureCommunicationChannelPanel> {
     );
   }
 
-  Future<void> _configureMailbox() => widget.run(() async {
-    final bytes = widget.outgoing?.encode();
-    final size = bytes?.length;
-    wipeSensitiveListBestEffort(bytes);
-    final settings = await showCommunicationMailboxDialog(
-      context,
-      objectBytes: size,
-    );
-    if (settings == null) throw const SecureTransportCancelledException();
-    await widget.session.configureMailbox(settings);
-  });
+  Future<void> _configureMailbox({required bool sending}) =>
+      widget.run(() async {
+        final bytes = sending ? widget.outgoing?.encode() : null;
+        final size = bytes?.length;
+        wipeSensitiveListBestEffort(bytes);
+        final settings = await showCommunicationMailboxDialog(
+          context,
+          objectBytes: size,
+        );
+        if (settings == null) throw const SecureTransportCancelledException();
+        await widget.session.configureMailbox(settings);
+      });
 
   Future<void> _configureRelay() => widget.run(() async {
     final admission = widget.relayAdmission;
@@ -458,14 +459,29 @@ extension _ChannelMailboxPresentation on _ChannelPanelState {
     ),
     OutlinedButton.icon(
       key: const ValueKey('communication_mailbox_configure'),
-      onPressed: enabled && !widget.session.pending ? _configureMailbox : null,
+      onPressed: enabled && !widget.session.pending
+          ? () => _configureMailbox(sending: false)
+          : null,
       icon: const Icon(Icons.settings_outlined),
       label: Text(
         _i18n.t(
-          'toolbox.crypto.secure_communication.channel_panel.configure_and_connect',
+          'toolbox.crypto.secure_communication.channel_panel.configure_receive',
         ),
       ),
     ),
+    if (widget.outgoing != null)
+      OutlinedButton.icon(
+        key: const ValueKey('communication_mailbox_configure_send'),
+        onPressed: enabled && !widget.session.pending
+            ? () => _configureMailbox(sending: true)
+            : null,
+        icon: const Icon(Icons.outbox_outlined),
+        label: Text(
+          _i18n.t(
+            'toolbox.crypto.secure_communication.channel_panel.configure_send',
+          ),
+        ),
+      ),
     OutlinedButton.icon(
       key: const ValueKey('communication_mailbox_receive'),
       onPressed:

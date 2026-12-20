@@ -240,9 +240,18 @@ class _AuthenticatorV1AccountDialogState
               parsed > 300)) {
         return cryptoToolText(context, 'toolbox.crypto.otp.display_period');
       }
+      if (_type == AuthenticatorV1Type.hotp &&
+          parsed == authenticatorV1ExhaustedCounter) {
+        return cryptoToolText(
+          context,
+          'toolbox.crypto.otp.auth_hotp_exhausted',
+        );
+      }
       final valid = _type == AuthenticatorV1Type.totp
           ? true
-          : parsed != null && parsed >= 0 && parsed <= 0x7fffffffffffffff;
+          : parsed != null &&
+                parsed >= 0 &&
+                parsed < authenticatorV1ExhaustedCounter;
       return valid
           ? null
           : cryptoToolText(context, 'toolbox.crypto.otp.auth_error_resource');

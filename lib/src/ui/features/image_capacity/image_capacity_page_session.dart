@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'image_capacity_page_base.dart';
 import 'image_capacity_page_dependencies.dart';
 
@@ -52,9 +50,7 @@ mixin ImageCapacityPageSession<TConfig extends ImageCapacityPageConfig>
       imageCapacityCustomScaleController.text,
     );
     if ((parsed.isNaN && imageCapacityScale.isNaN) ||
-        (!parsed.isNaN &&
-            !(imageCapacityScale.isNaN) &&
-            (parsed - imageCapacityScale).abs() < 0.001)) {
+        parsed == imageCapacityScale) {
       return;
     }
     if (!mounted) {
@@ -105,8 +101,7 @@ mixin ImageCapacityPageSession<TConfig extends ImageCapacityPageConfig>
     imageCapacitySourceWidth = source.width;
     imageCapacitySourceHeight = source.height;
     imageCapacitySourceSize = source.bytes.length;
-    imageCapacityTargetWidth = math.max(64, source.width * 2).toDouble();
-    imageCapacityTargetHeight = math.max(64, source.height * 2).toDouble();
+    imageCapacityResetTargetSize();
   }
 
   @override

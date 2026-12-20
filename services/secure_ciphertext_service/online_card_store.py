@@ -8,13 +8,12 @@ import hashlib
 import hmac
 import json
 import secrets
-import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
 
 import online_card_work
-from store import route_digest
+from store import connect_store, route_digest
 
 MAX_ENTRIES = 4096
 MAX_BYTES = 256 * 1024
@@ -62,19 +61,15 @@ class OnlineCardStore:
                 db.execute("""CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1),
                                work_key BLOB NOT NULL CHECK(length(work_key)=32),
                                clock_floor INTEGER NOT NULL, retired_until INTEGER NOT NULL)""")
-                db.execute("INSERT INTO metadata VALUES(1,?,?,0)", (secrets.token_bytes(32), int(time.time())))
+                db.execute("INSERT INTO metadata(id, work_key, clock_floor, retired_until) VALUES(1,?,?,0)",
+                           (secrets.token_bytes(32), int(time.time())))
                 db.execute("PRAGMA user_version=1")
 
     def connect(self):
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=2)
-        db.execute("PRAGMA page_size=4096")
-        db.execute(f"PRAGMA max_page_count={MAX_DATABASE_PAGES}")
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA wal_autocheckpoint=256")
-        db.execute("PRAGMA journal_size_limit=1048576")
-        db.execute("PRAGMA synchronous=FULL")
-        db.execute("PRAGMA secure_delete=ON")
-        return db
+        return connect_store(self.path, pragmas=(
+            "page_size=4096", f"max_page_count={MAX_DATABASE_PAGES}", "journal_mode=WAL",
+            "wal_autocheckpoint=256", "journal_size_limit=1048576", "synchronous=FULL", "secure_delete=ON",
+        ))
 
     def _maintain(self, db):
         key, floor = db.execute("SELECT work_key,clock_floor FROM metadata WHERE id=1").fetchone()
@@ -136,7 +131,7 @@ class OnlineCardStore:
             total, active = db.execute("SELECT count(*),coalesce(sum(state!=2),0) FROM entries").fetchone()
             if total + len(missing) > MAX_ENTRIES or (active + len(missing)) * MAX_BYTES > MAX_RESERVED:
                 return 429, b""
-            db.executemany("INSERT INTO entries VALUES(?,?,?,0,NULL)",
+            db.executemany("INSERT INTO entries(route, owner, expires, state, body) VALUES(?,?,?,0,NULL)",
                            [(route, owner, expires) for route in missing])
         return 204, b""
 

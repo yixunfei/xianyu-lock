@@ -49,17 +49,30 @@ mixin ImageCapacityPageConfigPresentation<
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
-        Text(
-          cryptoToolText(
-            context,
-            'cipher_vault.ui.expected_output_x.ae4ed3378c',
-            params: <String, Object?>{
-              'p0': expected.width,
-              'p1': expected.height,
-            },
+        if (imageCapacityHasSource && expected.width == 0)
+          Text(
+            cryptoToolText(
+              context,
+              'cipher_vault.ui.upscale_adjust_size',
+              params: {
+                'pixels': ToolboxImageUpscaleService.maxOutputPixels,
+                'side': ToolboxImageUpscaleService.maxSide,
+              },
+            ),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          )
+        else
+          Text(
+            cryptoToolText(
+              context,
+              'cipher_vault.ui.expected_output_x.ae4ed3378c',
+              params: <String, Object?>{
+                'p0': expected.width,
+                'p1': expected.height,
+              },
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
       ],
     );
   }
@@ -88,8 +101,12 @@ mixin ImageCapacityPageConfigPresentation<
     return (
       maxWidth: maxWidth,
       maxHeight: maxHeight,
-      clampedWidth: imageCapacityTargetWidth.clamp(32, maxWidth).toDouble(),
-      clampedHeight: imageCapacityTargetHeight.clamp(32, maxHeight).toDouble(),
+      clampedWidth: imageCapacityTargetWidth
+          .clamp(math.max(32, imageCapacitySourceWidth), maxWidth)
+          .toDouble(),
+      clampedHeight: imageCapacityTargetHeight
+          .clamp(math.max(32, imageCapacitySourceHeight), maxHeight)
+          .toDouble(),
     );
   }
 
@@ -193,6 +210,7 @@ mixin ImageCapacityPageConfigPresentation<
         context: context,
         labelKey: 'cipher_vault.ui.target_width.28e0428cadba',
         value: bounds.clampedWidth,
+        minimum: math.max(32, imageCapacitySourceWidth).toDouble(),
         maximum: bounds.maxWidth,
         onChanged: (value) => imageCapacityTargetWidth = value,
       ),
@@ -201,6 +219,7 @@ mixin ImageCapacityPageConfigPresentation<
         context: context,
         labelKey: 'cipher_vault.ui.target_height.ac54c80c0ee8',
         value: bounds.clampedHeight,
+        minimum: math.max(32, imageCapacitySourceHeight).toDouble(),
         maximum: bounds.maxHeight,
         onChanged: (value) => imageCapacityTargetHeight = value,
       ),
@@ -216,7 +235,7 @@ mixin ImageCapacityPageConfigPresentation<
             context,
             'cipher_vault.ui.scale_factor.dab68efca3e3',
           ),
-          valueText: '${imageCapacityScale.toStringAsFixed(2)}x',
+          valueText: '${imageCapacityScale.toString()}x',
           value: imageCapacityScale.isFinite
               ? imageCapacityScale
                     .clamp(
@@ -235,8 +254,7 @@ mixin ImageCapacityPageConfigPresentation<
           onChanged: imageCapacityHasSource
               ? (value) => setState(() {
                   imageCapacityScale = value;
-                  imageCapacityCustomScaleController.text = value
-                      .toStringAsFixed(2);
+                  imageCapacityCustomScaleController.text = value.toString();
                 })
               : (_) {},
         ),
@@ -274,15 +292,16 @@ mixin ImageCapacityPageConfigPresentation<
     required String labelKey,
     required double value,
     required double maximum,
+    required double minimum,
     required ValueChanged<double> onChanged,
   }) {
     return CryptoToolSliderField(
       label: cryptoToolText(context, labelKey),
       valueText: '${value.round()} px',
       value: value,
-      min: 32,
+      min: minimum,
       max: maximum,
-      divisions: math.max(1, ((maximum - 32) / 8).floor()),
+      divisions: math.max(1, ((maximum - minimum) / 8).floor()),
       onChanged: imageCapacityHasSource
           ? (next) => setState(() => onChanged(next))
           : (_) {},

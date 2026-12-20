@@ -153,11 +153,7 @@ mixin PasswordVaultV1PageFeedback<TWidget extends StatefulWidget>
     if (!mounted || status.kind == PasswordVaultV1StatusKind.cancelled) {
       return;
     }
-    final message = cryptoToolText(
-      context,
-      status.messageKey,
-      params: status.params,
-    );
+    final message = _statusText(context, status);
     passwordVaultV1UpdateState(() => passwordVaultV1LastStatus = status);
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -220,13 +216,7 @@ class PasswordVaultV1StatusCard extends StatelessWidget {
           Expanded(
             child: Semantics(
               liveRegion: true,
-              child: Text(
-                cryptoToolText(
-                  context,
-                  status.messageKey,
-                  params: status.params,
-                ),
-              ),
+              child: Text(_statusText(context, status)),
             ),
           ),
           IconButton(
@@ -239,3 +229,8 @@ class PasswordVaultV1StatusCard extends StatelessWidget {
     );
   }
 }
+
+String _statusText(BuildContext context, PasswordVaultV1UserStatus status) => [
+  cryptoToolText(context, status.messageKey, params: status.params),
+  for (final key in status.warningKeys) cryptoToolText(context, key),
+].join('\n');

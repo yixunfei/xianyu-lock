@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:path/path.dart' as path;
@@ -222,14 +221,8 @@ mixin ImageCapacityPagePicker<TConfig extends ImageCapacityPageConfig>
       imageCapacitySourceWidth = product.preview.width;
       imageCapacitySourceHeight = product.preview.height;
       imageCapacitySourceSize = product.bytes.length;
-      imageCapacityTargetWidth = math
-          .max(64, product.preview.width * 2)
-          .toDouble();
-      imageCapacityTargetHeight = math
-          .max(64, product.preview.height * 2)
-          .toDouble();
-      imageCapacityCustomScaleController.text = imageCapacityScale
-          .toStringAsFixed(2);
+      imageCapacityResetTargetSize();
+      imageCapacityCustomScaleController.text = imageCapacityScale.toString();
       imageCapacityResultBytes = null;
       imageCapacityResultPreview = null;
       imageCapacityResultWidth = 0;

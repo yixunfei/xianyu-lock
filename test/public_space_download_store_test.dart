@@ -1,4 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:cipher_vault_toolbox/src/features/public_space/infrastructure/connectors/filebin_public_space_connector.dart';
+
+import 'package:cipher_vault_toolbox/src/features/public_space/infrastructure/public_space_file_names.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/crypto_security_hub/saved_outputs_store.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -56,6 +62,7 @@ void main() {
     expect(await target.readAsBytes(), [8]);
   });
   _registerMobileNoOverwriteTest();
+  _registerMobileNameBudgetTest();
 }
 
 void _registerConfirmedCleanupTest() {
@@ -187,7 +194,116 @@ void _registerChangedSourceTest() {
   });
 }
 
+void _registerMobileNameBudgetTest() {
+  test(
+    'Filebin and mobile output names fit UTF-8 including collision suffixes',
+    () async {
+      const connector = ToolboxPublicSpaceFilebinConnector();
+      String suggested(String name) => connector
+          .resolveDownloadTarget(Uri.https('filebin.net', '/bin-id/$name'))!
+          .suggestedFileName;
+      final boundary = '${'文' * 83}ab.bin';
+      final oversized = '${'文' * 84}.bin';
+      expect(utf8.encode(boundary), hasLength(255));
+      expect(utf8.encode(oversized), hasLength(256));
+      expect(suggested(boundary), boundary);
+      expect(suggested(oversized), '${'文' * 83}.bin');
+      expect(
+        ToolboxPublicShareFileNames.numberedDownloadName('明细.文本', 1),
+        '明细-1.文本',
+      );
+      expect(
+        ToolboxPublicShareFileNames.numberedDownloadName(boundary, 9999),
+        '${'文' * 82}-9999.bin',
+      );
+      final emoji = '${'😀' * 63}.BIN';
+      expect(suggested(emoji), '${'😀' * 62}.BIN');
+      final mobile = ToolboxPublicSpaceDownloadStore(
+        temporaryDirectoryProvider: () async => temporaryRoot,
+        documentsDirectoryProvider: () async => documentsRoot,
+        requireExplicitSavePathOverride: false,
+      );
+      final names = [boundary, boundary, oversized, emoji, emoji];
+      final expected = [
+        boundary,
+        '${'文' * 83}-1.bin',
+        '${'文' * 83}.bin',
+        '${'😀' * 62}.BIN',
+        '${'😀' * 62}-1.BIN',
+      ];
+      for (var index = 0; index < names.length; index++) {
+        final name = names[index];
+        final lease = await mobile.createTempLease(name);
+        await lease.file.writeAsBytes([index]);
+        final result = await mobile.export(
+          download: _downloadResult(lease, 1, name: name),
+          selectedPath: null,
+          cancellationToken: ToolboxPublicShareCancellationToken(),
+        );
+        expect(result.displayedName, expected[index]);
+        expect(
+          utf8.encode(result.displayedName).length,
+          lessThanOrEqualTo(255),
+        );
+        await lease.cleanup();
+      }
+      final outputs = SavedOutputsStore(documents: () async => documentsRoot);
+      final listing = await outputs.list(() => true);
+      expect(listing.incomplete, isFalse);
+      expect(listing.items.map((e) => e.name), unorderedEquals(expected));
+      for (final item in listing.items) {
+        expect(await outputs.readForBytePicker(item, () => true), [
+          expected.indexOf(item.name),
+        ]);
+      }
+    },
+  );
+}
+
 void _registerMobileNoOverwriteTest() {
+  test(
+    'download truncation preserves actual extensions and whole characters',
+    () {
+      for (final suffix in ['.bin', '.BIN', '.txt', '']) {
+        final name = ToolboxPublicShareFileNames.safeDownloadName(
+          '${'x' * 181}$suffix',
+        );
+        expect(name, '${'x' * (180 - suffix.length)}$suffix');
+      }
+      expect(
+        ToolboxPublicShareFileNames.safeDownloadName('${'x' * 175}😀.bin'),
+        '${'x' * 175}.bin',
+      );
+    },
+  );
+  test('reserved source names publish as visible outputs and never expose staging files', () async {
+    final mobileStore = ToolboxPublicSpaceDownloadStore(
+      temporaryDirectoryProvider: () async => temporaryRoot,
+      documentsDirectoryProvider: () async => documentsRoot,
+      requireExplicitSavePathOverride: false,
+    );
+    for (final name in ['.notes.txt', 'report.cvt-pending', 'ok.txt']) {
+      final lease = await mobileStore.createTempLease(name);
+      await lease.file.writeAsBytes([42]);
+      await mobileStore.export(
+        download: _downloadResult(lease, 1, name: name),
+        selectedPath: null,
+        cancellationToken: ToolboxPublicShareCancellationToken(),
+      );
+      await lease.cleanup();
+    }
+    final outputs = SavedOutputsStore(documents: () async => documentsRoot);
+    final listing = await outputs.list(() => true);
+    expect(listing.incomplete, isFalse);
+    expect(
+      listing.items.map((e) => e.name),
+      unorderedEquals(['_notes.txt', 'report_cvt-pending', 'ok.txt']),
+    );
+    for (final item in listing.items) {
+      expect(await outputs.readForBytePicker(item, () => true), [42]);
+    }
+  });
+
   test('concurrent mobile exports never overwrite the same name', () async {
     final mobileStore = ToolboxPublicSpaceDownloadStore(
       temporaryDirectoryProvider: () async => temporaryRoot,
@@ -225,10 +341,11 @@ void _registerMobileNoOverwriteTest() {
 
 ToolboxPublicSpaceDownloadResult _downloadResult(
   ToolboxPublicSpaceDownloadTempLease lease,
-  int sizeBytes,
-) => ToolboxPublicSpaceDownloadResult(
+  int sizeBytes, {
+  String name = 'download.bin',
+}) => ToolboxPublicSpaceDownloadResult(
   connectorId: ToolboxPublicShareProviderId.uguu,
-  fileName: 'download.bin',
+  fileName: name,
   path: lease.file.absolute.path,
   sizeBytes: sizeBytes,
   sha256: sha256.convert(lease.file.readAsBytesSync()).toString(),

@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import 'image_capacity_page_contracts.dart';
 import 'image_capacity_page_dependencies.dart';
@@ -200,6 +201,19 @@ abstract class ImageCapacityPageStateBase<
   ToolboxImageUpscaleCanvasMode imageCapacityCanvasMode =
       ToolboxImageUpscaleCanvasMode.edge;
   double imageCapacityScale = 2;
+  void imageCapacityResetTargetSize() {
+    final width = imageCapacitySourceWidth;
+    final height = imageCapacitySourceHeight;
+    final scale = math.min(
+      2.0,
+      math.sqrt(ToolboxImageUpscaleService.maxOutputPixels / (width * height)),
+    );
+    int target(int side) =>
+        (side * scale).floor().clamp(64, ToolboxImageUpscaleService.maxSide);
+    imageCapacityTargetWidth = target(width).toDouble();
+    imageCapacityTargetHeight = target(height).toDouble();
+  }
+
   double imageCapacityTargetWidth = 2048;
   double imageCapacityTargetHeight = 2048;
   double imageCapacityJpegQuality = 92;

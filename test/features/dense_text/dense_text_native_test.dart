@@ -19,6 +19,31 @@ void main() {
 }
 
 void _registerWorkerRoundTrips() {
+  test(
+    'native round trip preserves every leading U+FEFF and byte count',
+    () async {
+      final credential = CryptoNative.createDisplayCredential('test-only');
+      addTearDown(credential.dispose);
+      for (final input in ['A', '\ufeffA', '\ufeff\ufeffA']) {
+        final encoded = await service.transform(
+          operation: DenseTextOperation.encryptAndHide,
+          input: input,
+          cover: 'cover',
+          encoding: DenseTextEncoding.visible,
+          credential: credential,
+        );
+        final decoded = await service.transform(
+          operation: DenseTextOperation.extractAndDecrypt,
+          input: encoded.text,
+          cover: '',
+          encoding: DenseTextEncoding.visible,
+          credential: credential,
+        );
+        expect(decoded.text, input);
+        expect(decoded.outputBytes, utf8.encode(decoded.text).length);
+      }
+    },
+  );
   for (final encoding in DenseTextEncoding.values) {
     test(
       '${encoding.name}: native worker restores 1 MiB and shared cipher bytes',

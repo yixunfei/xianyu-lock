@@ -1,11 +1,39 @@
 @Tags(<String>['slow'])
 library;
 
+import 'package:cipher_vault_toolbox/src/core/encoding/plaintext_utf8.dart';
+
 import '../../support/steganography_g711_wav_test_support.dart';
 import '../../support/steganography_normalized_wav_integration_test_support.dart';
 import '../../toolbox_steganography_test_dependencies.dart';
 
 void main() {
+  test('WAV preserves all leading U+FEFF bytes in text payloads', () {
+    final harness = SteganographyNormalizedWavTestHarness();
+    final carrier = steganographyTestMakeG711Wav(
+      codec: SteganographyTestG711Codec.aLaw,
+      channels: 2,
+      sampleFrames: 60000,
+    );
+    for (final text in ['正文', '\ufeff正文', '\ufeff\ufeff正文', '\ufeff']) {
+      final embedded = harness.service.embedText(
+        mediaKind: ToolboxSteganographyMediaKind.audio,
+        carrierBytes: carrier,
+        text: text,
+        encryption: ToolboxCryptoAlgorithm.aesGcm,
+        credential: createAutoDisposedNativeTestCredential(_passphrase),
+        allowCarrierOverwrite: true,
+      );
+      final result = harness.revealText(embedded.bytes, _passphrase);
+      expect(utf8.encode(result), orderedEquals(utf8.encode(text)));
+    }
+  });
+  test('text decoder still rejects malformed UTF-8 after leading U+FEFF', () {
+    expect(
+      () => decodePlaintextUtf8([0xef, 0xbb, 0xbf, 0xff]),
+      throwsFormatException,
+    );
+  });
   _testSynchronousG711RoundTrips();
   _testSynchronousG711DualLayer();
   _testG711OperationPort();

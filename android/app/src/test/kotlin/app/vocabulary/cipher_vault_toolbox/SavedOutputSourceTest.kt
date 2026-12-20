@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SavedOutputSourceTest {
+    @Test fun onlyExplicitPreWriteCancellationIsCancelled() {
+        assertEquals("cancelled", documentSaveFailureOutcome(started = false, cancelled = true))
+        assertEquals("failedBeforeWrite", documentSaveFailureOutcome(started = false, cancelled = false))
+        for (cancelled in listOf(false, true)) {
+            assertEquals("indeterminate", documentSaveFailureOutcome(started = true, cancelled = cancelled))
+        }
+    }
+
     @Test fun onlyPublicOutputFoldersAndSafeLeavesAreAccepted() {
         val valid = mapOf("protocolVersion" to 1, "requestId" to 1, "folder" to "files",
             "sourceName" to "file.bin", "size" to 5000000000L, "modifiedMs" to 0)

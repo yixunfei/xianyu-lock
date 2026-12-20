@@ -85,7 +85,13 @@ final class CommunicationLanController {
     try {
       return _endpoint!.status(peerCode: peerCode);
     } on Object {
-      stop();
+      // A rejected or expired peer offer says nothing about the listener.
+      // Close only if an independent local status check fails too.
+      if (peerCode == null) {
+        stop();
+      } else {
+        status();
+      }
       rethrow;
     }
   }

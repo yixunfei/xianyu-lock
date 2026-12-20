@@ -24,6 +24,9 @@ void main() {
   _registerPartialImportCleanupTest();
   _registerIdentityCaptureTest();
   _registerServiceLifecycleTest();
+  _registerDirectoryAdmissionTests();
+  _registerRelocationConflicts();
+  _registerInterruptedRelocation();
   _registerTransactionLifecycleTest();
   _registerReplaceNameSyncTest();
   _registerImportPolicyTest();
@@ -250,6 +253,206 @@ void _registerServiceLifecycleTest() {
       expect(pendingLease.closeCount, 1);
     },
   );
+}
+
+void _registerDirectoryAdmissionTests() {
+  test(
+    'directory name and short alias conflicts leave no pending mutation',
+    () async {
+      final fixture = await _ManagementFixture.create('directory admission');
+      addTearDown(fixture.dispose);
+      Future<String> create(String name) {
+        fixture.enqueueLease();
+        return fixture.service.run<String>(
+          request: fixture.request,
+          operation: (transaction) async {
+            final result = await transaction.createDirectory(
+              parentDirectoryCluster: transaction.volume.rootCluster,
+              name: name,
+            );
+            return result.entry!.name;
+          },
+        );
+      }
+
+      await create('Reports');
+      final alias = await create('Quarterly Reports');
+      expect(alias, isNot('Quarterly Reports'));
+      final before = sha256.convert(fixture.container);
+      for (final name in ['Reports', 'rEpOrTs', alias.toLowerCase()]) {
+        await expectLater(
+          create(name),
+          throwsA(_fatError(ToolboxVeraCryptFat32ErrorCode.nameConflict)),
+        );
+        expect(sha256.convert(fixture.container), before);
+        expect(await fixture.journalStore.list(), isEmpty);
+      }
+      await create('Other');
+      expect(await fixture.journalStore.list(), isEmpty);
+    },
+  );
+
+  test(
+    'identity failure after creating a directory retains the journal',
+    () async {
+      final fixture = await _ManagementFixture.create('directory verification');
+      addTearDown(fixture.dispose);
+      final before = sha256.convert(fixture.container);
+      fixture.enqueueLease().failVerification = true;
+      await expectLater(
+        fixture.service.run<void>(
+          request: fixture.request,
+          operation: (transaction) async {
+            await transaction.createDirectory(
+              parentDirectoryCluster: transaction.volume.rootCluster,
+              name: 'Reports',
+            );
+          },
+        ),
+        throwsA(isA<ToolboxVeraCryptPartialMutationException>()),
+      );
+      expect(sha256.convert(fixture.container), isNot(before));
+      expect(
+        (await fixture.journalStore.list()).single.status,
+        ToolboxVeraCryptMutationStatus.verificationRequired,
+      );
+      fixture.enqueueLease();
+      await expectLater(
+        fixture.service.run<void>(
+          request: fixture.request,
+          operation: (_) async {},
+        ),
+        throwsA(isA<ToolboxVeraCryptPendingMutationException>()),
+      );
+    },
+  );
+}
+
+void _registerRelocationConflicts() {
+  for (final move in [false, true]) {
+    test(
+      'name and alias collisions do not block management after ${move ? 'move' : 'rename'}',
+      () async {
+        final fixture = await _ManagementFixture.create('relocation conflicts');
+        addTearDown(fixture.dispose);
+        fixture.enqueueLease();
+        await fixture.service.run<void>(
+          request: fixture.request,
+          operation: (transaction) async {
+            final root = transaction.volume.rootCluster;
+            final entry = (await transaction.createDirectory(
+              parentDirectoryCluster: root,
+              name: 'Alpha',
+            )).entry!;
+            final beta = (await transaction.createDirectory(
+              parentDirectoryCluster: root,
+              name: 'Beta',
+            )).entry!;
+            final target = move ? beta.firstCluster : root;
+            if (move) {
+              await transaction.createDirectory(
+                parentDirectoryCluster: target,
+                name: 'Alpha',
+              );
+            }
+            final alias = (await transaction.createDirectory(
+              parentDirectoryCluster: target,
+              name: 'Long directory name',
+            )).entry!.name;
+            final before = sha256.convert(fixture.container);
+            for (final name in [move ? null : 'Beta', alias.toLowerCase()]) {
+              await expectLater(
+                move
+                    ? transaction.moveEntry(
+                        entry: entry,
+                        targetDirectoryCluster: target,
+                        newName: name,
+                      )
+                    : transaction.renameEntry(entry: entry, newName: name!),
+                throwsA(_fatError(ToolboxVeraCryptFat32ErrorCode.nameConflict)),
+              );
+              expect(sha256.convert(fixture.container), before);
+              expect(await fixture.journalStore.list(), isEmpty);
+            }
+            if (!move) {
+              final result = await transaction.renameEntry(
+                entry: entry,
+                newName: 'ALPHA',
+              );
+              expect(result.committed, isTrue);
+            }
+          },
+        );
+        fixture.enqueueLease();
+        await fixture.service.run<void>(
+          request: fixture.request,
+          operation: (transaction) async {
+            await transaction.createDirectory(
+              parentDirectoryCluster: transaction.volume.rootCluster,
+              name: 'Gamma',
+            );
+          },
+        );
+        expect(await fixture.journalStore.list(), isEmpty);
+      },
+    );
+  }
+}
+
+void _registerInterruptedRelocation() {
+  for (final move in [false, true]) {
+    test(
+      'verification failure retains the ${move ? 'move' : 'rename'} journal',
+      () async {
+        final fixture = await _ManagementFixture.create(
+          'relocation verification',
+        );
+        addTearDown(fixture.dispose);
+        final before = sha256.convert(fixture.container);
+        fixture.enqueueLease().failVerification = true;
+        await expectLater(
+          fixture.service.run<void>(
+            request: fixture.request,
+            operation: (transaction) async {
+              final listing = await transaction.listDirectory(
+                transaction.volume.rootCluster,
+              );
+              final entry = listing.entries.firstWhere(
+                (e) => e.displayName == 'README.TXT',
+              );
+              if (move) {
+                final target = listing.entries.firstWhere(
+                  (e) => e.displayName == 'DOCS',
+                );
+                await transaction.moveEntry(
+                  entry: entry,
+                  targetDirectoryCluster: target.firstCluster,
+                );
+              } else {
+                await transaction.renameEntry(
+                  entry: entry,
+                  newName: 'Renamed.txt',
+                );
+              }
+            },
+          ),
+          throwsA(isA<ToolboxVeraCryptPartialMutationException>()),
+        );
+        expect(sha256.convert(fixture.container), isNot(before));
+        final pending = (await fixture.journalStore.list()).single;
+        expect(
+          pending.status,
+          ToolboxVeraCryptMutationStatus.verificationRequired,
+        );
+        expect(
+          pending.kind,
+          move
+              ? ToolboxVeraCryptMutationKind.move
+              : ToolboxVeraCryptMutationKind.rename,
+        );
+      },
+    );
+  }
 }
 
 void _registerTransactionLifecycleTest() {
@@ -482,6 +685,38 @@ Future<void> _exerciseImportPolicies(
 ) async {
   final coordinator = ToolboxVeraCryptImportCoordinator();
   final root = transaction.volume.rootCluster;
+  const longName = 'Example long report.txt';
+  final first = await fixture.createSource(longName, [7]);
+  await coordinator.import(
+    transaction: transaction,
+    parentDirectoryCluster: root,
+    sources: [first],
+    conflictPolicy: ToolboxVeraCryptNameConflictPolicy.fail,
+  );
+  final original = _entryNamed(await transaction.listDirectory(root), longName);
+  final alias = original.name;
+  expect(alias, isNot(longName));
+  Future<ToolboxVeraCryptManagementResult> collide(
+    ToolboxVeraCryptNameConflictPolicy policy,
+  ) async => coordinator.import(
+    transaction: transaction,
+    parentDirectoryCluster: root,
+    sources: [
+      await fixture.createSource(alias, [8]),
+    ],
+    conflictPolicy: policy,
+  );
+  expect((await collide(ToolboxVeraCryptNameConflictPolicy.skip)).skipped, 1);
+  await expectLater(
+    collide(ToolboxVeraCryptNameConflictPolicy.replace),
+    throwsA(_fatError(ToolboxVeraCryptFat32ErrorCode.nameConflict)),
+  );
+  expect(
+    (await collide(ToolboxVeraCryptNameConflictPolicy.keepBoth)).committed,
+    1,
+  );
+  expect(await _readEntryBytes(transaction, original), [7]);
+
   final fail = await fixture.createSource('README.TXT', <int>[0xfa]);
   await expectLater(
     coordinator.import(
@@ -773,6 +1008,7 @@ final class _FakeStableLease implements VeraCryptContainerAccessLease {
 
   final Uint8List bytes;
   bool wasOpened = false;
+  bool failVerification = false;
   bool _closed = false;
   int closeCount = 0;
 
@@ -822,6 +1058,7 @@ final class _FakeStableLease implements VeraCryptContainerAccessLease {
   @override
   Future<VeraCryptContainerIdentity> verifyIdentity() async {
     _ensureOpen();
+    if (failVerification) throw StateError('Injected verification failure');
     return identity;
   }
 

@@ -131,17 +131,14 @@ Future<ToolboxPickerSavePathResult> resolveFileCryptoTemporaryExportTarget({
       FileSystemEntityType.directory) {
     throw const ToolboxCryptoException('Output directory is invalid.');
   }
-  final targetPath = await _unusedFileCryptoExportPath(
-    exportDirectory,
-    fileName,
-  );
+  final target = await unusedCryptoExportTarget(exportDirectory, fileName);
   if (!isCurrent()) {
     return const ToolboxPickerSavePathResult(
       outcome: ToolboxPickerSavePathOutcome.cancelledBeforeCommit,
     );
   }
   final normalizedDirectory = path.normalize(exportDirectory.absolute.path);
-  final normalizedTarget = path.normalize(File(targetPath).absolute.path);
+  final normalizedTarget = path.normalize(target.absolute.path);
   if (!path.isWithin(normalizedDirectory, normalizedTarget)) {
     throw const ToolboxCryptoException('Output file path is invalid.');
   }
@@ -174,26 +171,6 @@ resolveFileCryptoTemporaryExportTargetForTesting({
     pickerTimeout: pickerTimeout,
     adoptionTimeout: adoptionTimeout,
   );
-}
-
-Future<String> _unusedFileCryptoExportPath(
-  Directory directory,
-  String preferredName,
-) async {
-  final safeName = sanitizeCryptoFallbackFileName(preferredName);
-  final extension = path.extension(safeName);
-  final baseName = path.basenameWithoutExtension(safeName);
-  for (var index = 0; index < 10000; index += 1) {
-    final suffix = index == 0 ? '' : '_$index';
-    final candidate = File(
-      path.join(directory.path, '$baseName$suffix$extension'),
-    );
-    if (await FileSystemEntity.type(candidate.path, followLinks: false) ==
-        FileSystemEntityType.notFound) {
-      return candidate.path;
-    }
-  }
-  throw const ToolboxCryptoException('Output file cannot be created.');
 }
 
 Future<FileCryptoExportCopyResult> scheduleFileCryptoExportCopy({

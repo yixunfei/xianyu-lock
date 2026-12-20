@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import '../features/secure_communication/application/communication_operation_result.dart';
 import '../features/secure_communication/application/inbox_store.dart';
 import '../features/secure_communication/application/public_card_invitation_reception.dart';
 import '../features/secure_communication/application/public_contact_card_catalog.dart';
@@ -340,7 +341,7 @@ final class SecureCommunicationChannelSession extends ChangeNotifier {
     }
     return dispatchSend(
       task: task,
-      artifact: artifact,
+      capsule: OpaqueDeliveryCapsule.ofEncodedArtifact(artifact),
       selection: selection,
       fileTarget: fileTarget,
       publicCarrier: publicCarrier,
@@ -362,8 +363,9 @@ final class SecureCommunicationChannelSession extends ChangeNotifier {
     if (expectedAttemptId != null && record.attemptId != expectedAttemptId) {
       throw StateError('The selected send attempt has changed.');
     }
-    return dispatchRecordedSend(
+    return dispatchSend(
       task: task,
+      publicCarrier: null,
       capsule: OpaqueDeliveryCapsule(record.capsule),
       selection: selection,
       fileTarget: fileTarget,
@@ -377,18 +379,11 @@ final class SecureCommunicationChannelSession extends ChangeNotifier {
     required SecureCommunicationChannelTask channelTask,
     required OpaqueDeliveryCapsule capsule,
     required SecureTransportSelection selection,
-    required SecureFileDeliveryTarget? fileTarget,
+    required SecureTransportRegistry registry,
     required Future<void> Function(String) prepare,
     required void Function() started,
-    required SecurePublicCarrierTransportAdapter? publicCarrier,
   }) async {
     channelTask.check(!disposed && isCurrent());
-    final registry = registryForAdapter(
-      publicCarrier: publicCarrier,
-      file: fileTarget == null
-          ? null
-          : SecureFileTransportAdapter(target: fileTarget),
-    );
     StreamSubscription<SecureTransportProgress>? subscription;
     phase = SecureCommunicationChannelPhase.sending;
     channelTask.abort = () async {
@@ -1023,23 +1018,41 @@ extension SecureCommunicationConfiguredChannel
     }
   }
 
-  /// Records the send barrier and then dispatches one exact capsule through
-  /// the session registry. A transport receipt stays transport-scoped: it is
-  /// never treated as peer authentication or session commit.
+  /// New sends and retries use the same admission path. A retry always
+  /// supplies the persisted capsule, without re-encoding the artifact.
   Future<TransportDispatchReceipt> dispatchSend({
     required SecureCommunicationChannelTask task,
-    required SecureCommunicationArtifact artifact,
+    required OpaqueDeliveryCapsule capsule,
     required SecureTransportSelection selection,
     required SecureFileDeliveryTarget? fileTarget,
     required SecurePublicCarrierTransportAdapter? publicCarrier,
     required String logicalOperationId,
     int attemptNumber = 1,
     SecureCommunicationSendOrigin? nativeOrigin,
-  }) {
-    final capsule = OpaqueDeliveryCapsule.ofEncodedArtifact(artifact);
+  }) async {
+    task.check(!disposed && isCurrent());
+    final registry = registryForAdapter(
+      publicCarrier: publicCarrier,
+      file: fileTarget == null
+          ? null
+          : SecureFileTransportAdapter(target: fileTarget),
+    );
+    SecureTransportSelection? route = selection;
+    if (sendRecordStore != null &&
+        (selection.kind == SecureTransportKind.automatic ||
+            selection.kind == SecureTransportKind.mailbox ||
+            selection.kind == SecureTransportKind.relay)) {
+      route = await registry.preflightSend(
+        capsule: capsule,
+        selection: selection,
+        isCurrent: () => !task.cancelled && !disposed && isCurrent(),
+      );
+      task.check(!disposed && isCurrent());
+    }
+    final admitted = route;
     return SecureCommunicationRecordedSend(sendRecordStore).run(
       capsule: capsule,
-      selection: selection,
+      selection: admitted ?? selection,
       logicalOperationId: logicalOperationId,
       attemptNumber: attemptNumber,
       nativeOrigin: nativeOrigin,
@@ -1074,45 +1087,19 @@ extension SecureCommunicationConfiguredChannel
                 verified: false,
               );
             },
-      dispatch: (prepare, started) => sendExactThroughRegistry(
-        channelTask: task,
-        capsule: capsule,
-        selection: selection,
-        fileTarget: fileTarget,
-        prepare: prepare,
-        started: started,
-        publicCarrier: publicCarrier,
-      ),
+      dispatch: (prepare, started) {
+        if (admitted == null) {
+          throw CommunicationOperationIssue.transportUnavailable;
+        }
+        return sendExactThroughRegistry(
+          channelTask: task,
+          capsule: capsule,
+          selection: admitted,
+          registry: registry,
+          prepare: prepare,
+          started: started,
+        );
+      },
     );
   }
-
-  /// Replays a durable send barrier for one recorded capsule. The already
-  /// persisted bytes are reused so a retry can never rebind a different
-  /// artifact to the same logical operation.
-  Future<TransportDispatchReceipt> dispatchRecordedSend({
-    required SecureCommunicationChannelTask task,
-    required OpaqueDeliveryCapsule capsule,
-    required SecureTransportSelection selection,
-    required SecureFileDeliveryTarget? fileTarget,
-    required String logicalOperationId,
-    int attemptNumber = 1,
-    SecureCommunicationSendOrigin? nativeOrigin,
-  }) => SecureCommunicationRecordedSend(sendRecordStore).run(
-    capsule: capsule,
-    selection: selection,
-    logicalOperationId: logicalOperationId,
-    attemptNumber: attemptNumber,
-    nativeOrigin: nativeOrigin,
-    task: task,
-    isCurrent: () => !disposed && isCurrent(),
-    dispatch: (prepare, started) => sendExactThroughRegistry(
-      channelTask: task,
-      capsule: capsule,
-      selection: selection,
-      fileTarget: fileTarget,
-      prepare: prepare,
-      started: started,
-      publicCarrier: null,
-    ),
-  );
 }

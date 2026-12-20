@@ -9,6 +9,22 @@ import 'package:cipher_vault_toolbox/src/services/toolbox_image_to_web_service.d
 
 void main() {
   group('ToolboxImageToWebService', () {
+    test('long inner suffix never exceeds the basename budget', () {
+      for (final input in [
+        'photo.${'x' * 160}',
+        'photo.${'x' * 159}',
+        '😀' * 81,
+        '${'a' * 155}😀.png',
+      ]) {
+        final name = ToolboxImageToWebService.safeBaseName(input);
+        expect(name.length, inInclusiveRange(1, 160));
+        expect(utf8.decode(utf8.encode(name)), name);
+      }
+      expect(
+        ToolboxImageToWebService.safeBaseName('${'a' * 155}😀.png'),
+        '${'a' * 155}.png',
+      );
+    });
     _registerBuildsASingleFileHTMLPageWithEscapedMetadata();
 
     _registerParsesUguuUploadJSONResponse();

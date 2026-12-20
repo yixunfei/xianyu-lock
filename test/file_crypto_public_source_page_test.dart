@@ -380,6 +380,10 @@ void _registerMainPart3() {
 
       expect(gateway.downloadCalls, 1);
       expect(gateway.discardCalls, 0);
+      expect(
+        find.textContaining('Establishing a restricted connection'),
+        findsNothing,
+      );
       expect(find.text('No source file selected.'), findsWidgets);
       expect(await tester.runAsync(_sessionPayloadCount), 0);
       expect(tester.takeException(), isNull);

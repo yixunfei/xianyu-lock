@@ -4,21 +4,158 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:cipher_vault_toolbox/src/features/secure_communication/application/communication_operation_result.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/application/transport_ports.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/domain/transport_capability_models.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastructure/transport/secure_file_transport.dart';
+import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastructure/transport/secure_mailbox_models.dart';
+import 'package:cipher_vault_toolbox/src/services/secure_communication_channel_session.dart';
 import 'package:cipher_vault_toolbox/src/services/secure_communication_send_record.dart';
 import 'package:cipher_vault_toolbox/src/services/secure_communication_send_record_store.dart';
+import 'package:cipher_vault_toolbox/src/i18n/app_i18n.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/secure_communication/secure_communication_channel_status.dart';
 
+import 'authorized_relay_support.dart';
 import 'channel_session_support.dart';
 import 'file_send_record_store.dart';
 import 'send_record_support.dart';
 import 'send_origin_support.dart';
 
 void main() {
+  _lengthTests();
+  _relayExpiryTest();
   _dispatchTests();
+  _claimAcknowledgementTests();
+  _unsafeClaimTests();
   _failureTests();
   _recoveryTests();
+}
+
+void _lengthTests() {
+  for (final kind in [
+    SecureTransportKind.mailbox,
+    SecureTransportKind.relay,
+    SecureTransportKind.automatic,
+  ]) {
+    test('$kind rejects bad lengths before claiming a send record', () async {
+      var writes = 0;
+      var injectFailure = true;
+      final store = _FaultStore(
+        InMemorySecureCommunicationSendRecordStore(),
+        before: (_) async {
+          if (++writes == 2 && injectFailure) {
+            throw const FileSystemException('Injected settlement failure');
+          }
+        },
+      );
+      final client = ChannelMailboxClient();
+      final session = channelSession(client: client, sendRecordStore: store);
+      addTearDown(session.dispose);
+      final artifact = channelArtifact();
+      final length = artifact.encode().length;
+      final selection = SecureTransportSelection(
+        kind: kind,
+        explicitUserChoice: kind != SecureTransportKind.automatic,
+      );
+      final viaRelay = kind != SecureTransportKind.mailbox;
+      final expectedKind = viaRelay
+          ? SecureTransportKind.relay
+          : SecureTransportKind.mailbox;
+      final fixtures = <RelayClientFixture>[];
+      Future<void> configure(int bytes) async {
+        if (!viaRelay) {
+          await session.configureMailbox(channelSettings(objectBytes: bytes));
+          return;
+        }
+        final fixture = RelayClientFixture(objectBytes: bytes);
+        addTearDown(fixture.client.close);
+        fixtures.add(fixture);
+        await session.bindAdmittedTransports(
+          directAdapter: null,
+          relayAdapter: await fixture.connect(),
+        );
+      }
+
+      for (final delta in [-1, 1]) {
+        await configure(length + delta);
+        await expectLater(
+          session.send(artifact: artifact, selection: selection),
+          throwsA(
+            isA<SecureTransportLengthMismatch>()
+                .having((e) => e.kind, 'actual route', expectedKind)
+                .having(
+                  (e) => communicationChannelError(e, i18n: AppI18n('zh')),
+                  'localized message',
+                  viaRelay ? '密文长度不符，请核对中继的对象长度' : '密文长度不符，请核对密文邮箱的对象长度',
+                ),
+          ),
+        );
+        expect(writes, 0);
+        expect(await store.list(), isEmpty);
+        expect(session.requiresReopen, isFalse);
+        expect(client.puts, 0);
+        for (final fixture in fixtures) {
+          expect(fixture.requests.map((r) => r.method), ['HEAD']);
+        }
+      }
+      injectFailure = false;
+      await configure(length);
+      expect(
+        (await session.send(artifact: artifact, selection: selection)).accepted,
+        isTrue,
+      );
+      expect(
+        (await store.list()).single.status,
+        SecureCommunicationSendRecordStatus.accepted,
+      );
+      expect(
+        viaRelay ? fixtures.last.stored : client.stored,
+        artifact.encode(),
+      );
+    });
+  }
+  test('a remote mailbox response error keeps the request diagnostic', () {
+    final text = communicationChannelError(
+      const SecureMailboxException(SecureMailboxFailureCode.invalidResponse),
+      i18n: AppI18n('zh'),
+    );
+    expect(text, contains('证书'));
+  });
+}
+
+void _relayExpiryTest() {
+  test(
+    'relay authorization is rechecked after the pending record is written',
+    () async {
+      final artifact = channelArtifact();
+      final fixture = RelayClientFixture(objectBytes: artifact.encode().length);
+      addTearDown(fixture.client.close);
+      final store = _FaultStore(
+        InMemorySecureCommunicationSendRecordStore(),
+        after: (_) async => fixture.current = false,
+      );
+      final session = channelSession(sendRecordStore: store);
+      addTearDown(session.dispose);
+      await session.bindAdmittedTransports(
+        directAdapter: null,
+        relayAdapter: await fixture.connect(),
+      );
+      await expectLater(
+        session.send(
+          artifact: artifact,
+          selection: const SecureTransportSelection(
+            kind: SecureTransportKind.relay,
+            explicitUserChoice: true,
+          ),
+        ),
+        throwsA(CommunicationOperationIssue.transportUnavailable),
+      );
+      expect(fixture.requests.map((r) => r.method), ['HEAD']);
+      final record = (await store.list()).single;
+      expect(record.transportOperationId, isNull);
+      expect(record.canRetry, isTrue);
+    },
+  );
 }
 
 void _dispatchTests() {
@@ -91,6 +228,147 @@ void _dispatchTests() {
       expect((await store.list()).single.canRetry, isTrue);
     },
   );
+}
+
+void _claimAcknowledgementTests() {
+  for (final onDisk in [false, true]) {
+    for (final retry in [false, true]) {
+      test(
+        'lost claim acknowledgement is retryable (disk=$onDisk, retry=$retry)',
+        () async {
+          final directory = await Directory.systemTemp.createTemp('cvt-claim-');
+          addTearDown(() => directory.delete(recursive: true));
+          final file = '${directory.path}/sends.json';
+          final memory = InMemorySecureCommunicationSendRecordStore();
+          SecureCommunicationSendRecordStore open() =>
+              onDisk ? FileSecureCommunicationSendRecordStore(file) : memory;
+          final initial = recordFixture();
+          if (retry) {
+            await open().write(initial);
+            await open().write(
+              initial.settle(SecureCommunicationSendRecordStatus.failed),
+            );
+          }
+          var lost = false;
+          final faulty = _FaultStore(
+            open(),
+            after: (record) async {
+              if (!lost &&
+                  record.status ==
+                      SecureCommunicationSendRecordStatus.pending &&
+                  record.transportOperationId == null) {
+                lost = true;
+                throw const FileSystemException('Lost claim acknowledgement');
+              }
+            },
+          );
+          final client = ChannelMailboxClient();
+          final session = channelSession(
+            client: client,
+            sendRecordStore: faulty,
+          );
+          addTearDown(session.dispose);
+          await session.configureMailbox(channelSettings());
+          await expectLater(
+            retry
+                ? session.resumeSend(
+                    initial.logicalOperationId,
+                    selection: channelMailboxSelection,
+                  )
+                : session.send(
+                    artifact: channelArtifact(),
+                    selection: channelMailboxSelection,
+                  ),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(lost, isTrue);
+          expect(client.puts, 0);
+          expect(session.requiresReopen, isFalse);
+          final failed = (await open().list()).single;
+          expect(failed.transportOperationId, isNull);
+          expect(failed.canRetry, isTrue);
+          expect(failed.attemptNumber, retry ? 2 : 1);
+          expect(
+            failed.attempts.every(
+              (a) => a.status == SecureCommunicationSendRecordStatus.failed,
+            ),
+            isTrue,
+          );
+
+          final reopened = channelSession(
+            client: client,
+            sendRecordStore: open(),
+          );
+          addTearDown(reopened.dispose);
+          await reopened.configureMailbox(channelSettings());
+          await expectLater(
+            reopened.send(
+              artifact: channelArtifact(),
+              selection: channelMailboxSelection,
+            ),
+            throwsA(isA<SecureCommunicationDuplicateSendException>()),
+          );
+          expect(client.puts, 0);
+          await reopened.resumeSend(
+            failed.logicalOperationId,
+            expectedAttemptId: failed.attemptId,
+            selection: channelMailboxSelection,
+          );
+          expect(client.puts, 1);
+          expect(client.stored, orderedEquals(failed.capsule));
+          final accepted = (await open().list()).single;
+          expect(accepted.attemptNumber, failed.attemptNumber + 1);
+          expect(accepted.status, SecureCommunicationSendRecordStatus.accepted);
+        },
+      );
+    }
+  }
+}
+
+void _unsafeClaimTests() {
+  for (final fault in ['bound', 'other-attempt', 'unreadable']) {
+    test('lost claim acknowledgement fails closed on $fault', () async {
+      final inner = InMemorySecureCommunicationSendRecordStore();
+      final store = _FaultStore(
+        inner,
+        after: (record) async {
+          if (fault == 'bound') {
+            await inner.write(record.bindTransport('transport-other'));
+          } else if (fault == 'other-attempt') {
+            final failed = record.settle(
+              SecureCommunicationSendRecordStatus.failed,
+            );
+            await inner.write(failed);
+            await inner.write(
+              failed.beginRetry(
+                attemptId: 'other-attempt',
+                selection: record.selection,
+                updatedAt: DateTime.now().toUtc(),
+              ),
+            );
+          }
+          throw const FileSystemException('Lost claim acknowledgement');
+        },
+        failRead: fault == 'unreadable',
+      );
+      final client = ChannelMailboxClient();
+      final session = channelSession(client: client, sendRecordStore: store);
+      addTearDown(session.dispose);
+      await session.configureMailbox(channelSettings());
+      await expectLater(
+        session.send(
+          artifact: channelArtifact(),
+          selection: channelMailboxSelection,
+        ),
+        throwsA(isA<SecureTransportIndeterminateException>()),
+      );
+      expect(client.puts, 0);
+      expect(session.requiresReopen, isTrue);
+      final retained = (await inner.list()).single;
+      expect(retained.status, SecureCommunicationSendRecordStatus.pending);
+      expect(retained.canRetry, isFalse);
+    });
+  }
 }
 
 void _failureTests() {
@@ -257,14 +535,19 @@ final class _Target implements SecureFileDeliveryTarget {
 }
 
 final class _FaultStore implements SecureCommunicationSendRecordStore {
-  _FaultStore(this.inner, {this.before, this.after});
+  _FaultStore(this.inner, {this.before, this.after, this.failRead = false});
+  final bool failRead;
   final SecureCommunicationSendRecordStore inner;
   final Future<void> Function(SecureCommunicationSendRecord)? before;
   final Future<void> Function(SecureCommunicationSendRecord)? after;
   @override
   Future<List<SecureCommunicationSendRecord>> list() => inner.list();
   @override
-  Future<SecureCommunicationSendRecord?> read(String id) => inner.read(id);
+  Future<SecureCommunicationSendRecord?> read(String id) async {
+    if (failRead) throw const FileSystemException('Read unavailable');
+    return inner.read(id);
+  }
+
   @override
   Future<void> write(SecureCommunicationSendRecord record) async {
     await before?.call(record);

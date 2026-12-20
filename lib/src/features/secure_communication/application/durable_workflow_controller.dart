@@ -245,6 +245,7 @@ final class SecureCommunicationDurableWorkflowController {
     Uint8List? wire,
     NativePlaintextSourceHandle? plaintext,
     SecureCommunicationInboxCommand? inboxCommand,
+    void Function()? beforeDispatch,
   }) async {
     _requireIdle();
     final state = _session(sessionKey);
@@ -273,6 +274,7 @@ final class SecureCommunicationDurableWorkflowController {
       commandId: id,
     );
     final previous = state.entry;
+    beforeDispatch?.call();
     state.entry = SecureCommunicationDurableWorkflowEntry(
       conversationGeneration: state.binding.conversationGeneration,
       admissionId: state.binding.admission.facts.admissionId,

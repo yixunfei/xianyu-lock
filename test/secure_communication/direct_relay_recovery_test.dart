@@ -2,6 +2,7 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/applicati
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -27,8 +28,125 @@ const _relay = SecureTransportSelection(
 );
 
 void main() {
+  _automaticRouteTests();
+  _unconfirmedRecordTest();
   _safeRetryTests();
   _uncertainSendTests();
+}
+
+void _automaticRouteTests() {
+  for (final delta in [0, 1]) {
+    for (final failure in ['none', 'before', 'after']) {
+      test(
+        'automatic route stays bound after claim (relay +$delta, failure $failure)',
+        () async {
+          final endpoint = _Endpoint();
+          final artifact = channelArtifact();
+          final relay = RelayClientFixture(
+            objectBytes: artifact.encode().length + delta,
+          );
+          addTearDown(relay.client.close);
+          final store = _RouteChangeStore(endpoint, failure);
+          final session = channelSession(sendRecordStore: store);
+          addTearDown(session.dispose);
+          await session.bindAdmittedTransports(
+            directAdapter: await SecureDirectQuicTransportAdapter.verified(
+              endpoint: endpoint,
+              peerCode: 'signed-peer',
+            ),
+            relayAdapter: await relay.connect(),
+          );
+          const automatic = SecureTransportSelection(
+            kind: SecureTransportKind.automatic,
+            explicitUserChoice: false,
+          );
+          await expectLater(
+            session.send(artifact: artifact, selection: automatic),
+            throwsA(CommunicationOperationIssue.transportUnavailable),
+          );
+          expect(session.requiresReopen, isFalse);
+          expect(endpoint.sends, 0);
+          expect(relay.requests.map((r) => r.method), ['HEAD']);
+          final failed = (await store.list()).single;
+          expect(failed.transportOperationId, isNull);
+          expect(failed.selection.kind, SecureTransportKind.direct);
+          expect(failed.selection.explicitUserChoice, isFalse);
+          expect(failed.canRetry, isTrue);
+          final retry = session.resumeSend(
+            failed.logicalOperationId,
+            selection: automatic,
+          );
+          if (delta != 0) {
+            await expectLater(
+              retry,
+              throwsA(isA<SecureTransportLengthMismatch>()),
+            );
+            expect((await store.list()).single.attemptId, failed.attemptId);
+            expect(relay.requests.map((r) => r.method), ['HEAD']);
+          } else {
+            expect((await retry).transport, SecureTransportKind.relay);
+            expect(relay.stored, failed.capsule);
+            expect((await store.list()).single.attemptNumber, 2);
+          }
+        },
+      );
+    }
+  }
+}
+
+void _unconfirmedRecordTest() {
+  test(
+    'a persistent settlement failure never authorizes an automatic retry',
+    () async {
+      final endpoint = _Endpoint();
+      final store = _RouteChangeStore(endpoint, 'persistent');
+      final session = channelSession(sendRecordStore: store);
+      addTearDown(session.dispose);
+      await session.bindAdmittedTransports(
+        directAdapter: await SecureDirectQuicTransportAdapter.verified(
+          endpoint: endpoint,
+          peerCode: 'signed-peer',
+        ),
+        relayAdapter: null,
+      );
+      await expectLater(
+        session.send(
+          artifact: channelArtifact(),
+          selection: const SecureTransportSelection(
+            kind: SecureTransportKind.automatic,
+            explicitUserChoice: false,
+          ),
+        ),
+        throwsA(isA<SecureTransportIndeterminateException>()),
+      );
+      expect(endpoint.sends, 0);
+      expect(session.requiresReopen, isTrue);
+      expect((await store.list()).single.canRetry, isFalse);
+    },
+  );
+}
+
+final class _RouteChangeStore implements SecureCommunicationSendRecordStore {
+  _RouteChangeStore(this.endpoint, this.failure);
+  final _Endpoint endpoint;
+  final String failure;
+  final inner = InMemorySecureCommunicationSendRecordStore();
+  int writes = 0;
+  @override
+  Future<List<SecureCommunicationSendRecord>> list() => inner.list();
+  @override
+  Future<SecureCommunicationSendRecord?> read(String id) => inner.read(id);
+  @override
+  Future<void> write(SecureCommunicationSendRecord record) async {
+    writes++;
+    if ((writes == 2 && failure == 'before') ||
+        (writes >= 2 && failure == 'persistent')) {
+      throw const FileSystemException();
+    }
+    await inner.write(record);
+    if (writes == 1) endpoint.available = false;
+    if (writes == 2 && failure == 'after') throw const FileSystemException();
+  }
 }
 
 void _safeRetryTests() {
@@ -95,6 +213,20 @@ void _safeRetryTests() {
     await store.write(failed);
     final session = channelSession(sendRecordStore: store);
     addTearDown(session.dispose);
+    final mismatch = RelayClientFixture(objectBytes: bytes.length + 1);
+    addTearDown(mismatch.client.close);
+    await session.bindAdmittedTransports(
+      directAdapter: null,
+      relayAdapter: await mismatch.connect(),
+    );
+    await expectLater(
+      session.resumeSend(failed.logicalOperationId, selection: _relay),
+      throwsA(isA<SecureTransportLengthMismatch>()),
+    );
+    final unchanged = (await store.list()).single;
+    expect(unchanged.attemptId, failed.attemptId);
+    expect(unchanged.canRetry, isTrue);
+    expect(mismatch.requests.map((r) => r.method), ['HEAD']);
     final fixture = RelayClientFixture(objectBytes: bytes.length);
     addTearDown(fixture.client.close);
     await session.bindAdmittedTransports(

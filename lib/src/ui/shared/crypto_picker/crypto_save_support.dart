@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/encoding/published_file_name.dart';
 import '../../../core/security/sensitive_bytes.dart';
 import '../../../services/toolbox_crypto_file_store.dart';
 import '../../../services/toolbox_crypto_service.dart';
@@ -15,7 +16,6 @@ import '../../../services/toolbox_security_work_admission_controller.dart';
 import 'crypto_android_document_save.dart';
 import 'crypto_open_picker.dart';
 
-const int _cryptoFallbackFileNameMaxLength = 180;
 const int _cryptoFallbackExtensionMaxLength = 32;
 const String _cryptoFallbackDefaultFileName = 'cipher_vault_export.bin';
 
@@ -790,7 +790,11 @@ Future<String?> persistCryptoBytesAfterTypedSaveSelection({
     segments: fallbackSegments,
     cancellationCheckpoint: cancellationCheckpoint,
   );
-  final safeFallbackFileName = sanitizeCryptoFallbackFileName(fallbackFileName);
+  final safeFallbackFileName = sanitizeCryptoFallbackFileName(
+    fallbackFileName,
+    maxBytes: ToolboxCryptoTransactionalFileWriter
+        .maximumUniquePreferredLeafUtf8Bytes,
+  );
   final result = await writer.writeUnique(
     directory: exportDir,
     preferredFileName: safeFallbackFileName,
@@ -835,10 +839,7 @@ Future<String?> persistCryptoFileAfterTypedSaveSelection({
       segments: fallbackSegments,
       cancellationCheckpoint: cancellationCheckpoint,
     );
-    target = await _uniqueCryptoFileTarget(
-      directory,
-      sanitizeCryptoFallbackFileName(fallbackFileName),
-    );
+    target = await unusedCryptoExportTarget(directory, fallbackFileName);
   } else {
     if (pickedPath == null || pickedPath.trim().isEmpty) {
       throw const ToolboxCryptoException('A save path is required.');
@@ -857,15 +858,16 @@ Future<String?> persistCryptoFileAfterTypedSaveSelection({
   return target.path;
 }
 
-Future<File> _uniqueCryptoFileTarget(
+Future<File> unusedCryptoExportTarget(
   Directory directory,
   String fileName,
 ) async {
-  final extension = path.extension(fileName);
-  final base = path.basenameWithoutExtension(fileName);
+  final safeName = sanitizeCryptoFallbackFileName(fileName);
   for (var index = 0; index < 10000; index += 1) {
-    final suffix = index == 0 ? '' : '_$index';
-    final candidate = File(path.join(directory.path, '$base$suffix$extension'));
+    final name = index == 0
+        ? safeName
+        : fitPublishedFileName(safeName, suffix: '_$index');
+    final candidate = File(path.join(directory.path, name));
     if (await FileSystemEntity.type(candidate.path, followLinks: false) ==
         FileSystemEntityType.notFound) {
       return candidate;
@@ -891,10 +893,7 @@ Future<String> uniqueCryptoFallbackPath({
     cancellationCheckpoint: cancellationCheckpoint,
   );
   cancellationCheckpoint?.call();
-  final target = await _uniqueCryptoFileTarget(
-    directory,
-    sanitizeCryptoFallbackFileName(fileName),
-  );
+  final target = await unusedCryptoExportTarget(directory, fileName);
   cancellationCheckpoint?.call();
   return target.path;
 }
@@ -918,7 +917,9 @@ Future<void> _copyCryptoFileTransactionally({
           targetType != FileSystemEntityType.file)) {
     throw const ToolboxCryptoException('Selected output path is invalid.');
   }
-  final pending = File('${target.path}.pending.${_cryptoRandomSuffix()}');
+  final pending = File(
+    path.join(target.parent.path, '.cvt.pending.${_cryptoRandomSuffix()}'),
+  );
   File? backup;
   var ownsPending = false;
   var committed = false;
@@ -965,9 +966,7 @@ Future<void> _copyCryptoFileTransactionally({
       );
     }
     if (targetType == FileSystemEntityType.file) {
-      backup = await target.rename(
-        '${target.path}.backup.${_cryptoRandomSuffix()}',
-      );
+      backup = await _moveCryptoFileForRollback(target);
     }
     try {
       cancellationCheckpoint?.call();
@@ -997,6 +996,18 @@ Future<void> _copyCryptoFileTransactionally({
       await _deleteCryptoLeafBestEffort(backup);
     }
   }
+}
+
+Future<File> _moveCryptoFileForRollback(File target) async {
+  final rollbackPath = path.join(
+    target.parent.path,
+    '.cvt.backup.${_cryptoRandomSuffix()}',
+  );
+  if (await FileSystemEntity.type(rollbackPath, followLinks: false) !=
+      FileSystemEntityType.notFound) {
+    throw const ToolboxCryptoException('Rollback path is already in use.');
+  }
+  return target.rename(rollbackPath);
 }
 
 String _cryptoRandomSuffix() {
@@ -1033,7 +1044,10 @@ bool get cryptoPickerSupportsDeferredAndroidSave =>
 bool get cryptoPickerSubmitsBytesDuringSelection =>
     cryptoPickerWritesSaveBytes && !cryptoPickerSupportsDeferredAndroidSave;
 
-String sanitizeCryptoFallbackFileName(String fallbackFileName) {
+String sanitizeCryptoFallbackFileName(
+  String fallbackFileName, {
+  int maxBytes = 255,
+}) {
   var fileName = _cryptoUntrustedBasename(fallbackFileName);
   fileName = _stripCryptoControlCharacters(fileName);
   fileName = fileName.replaceAll(_cryptoPathSeparatorPattern, '');
@@ -1046,11 +1060,10 @@ String sanitizeCryptoFallbackFileName(String fallbackFileName) {
     return _cryptoFallbackDefaultFileName;
   }
   fileName = _avoidCryptoWindowsReservedFileName(fileName);
-  fileName = _limitCryptoFileNameLength(fileName);
-  if (_isCryptoEmptyFileName(fileName)) {
-    return _cryptoFallbackDefaultFileName;
-  }
-  return fileName;
+  fileName = fitPublishedFileName(fileName, maxBytes: maxBytes);
+  return _isCryptoEmptyFileName(fileName)
+      ? _cryptoFallbackDefaultFileName
+      : fileName;
 }
 
 String cryptoExtensionForUntrustedFileName(String fileName) {
@@ -1103,31 +1116,6 @@ String _avoidCryptoWindowsReservedFileName(String fileName) {
     return fileName;
   }
   return '_$fileName';
-}
-
-String _limitCryptoFileNameLength(String fileName) {
-  if (fileName.length <= _cryptoFallbackFileNameMaxLength) {
-    return fileName;
-  }
-  var extension = path.extension(fileName);
-  if (extension.length > _cryptoFallbackExtensionMaxLength) {
-    extension = '';
-  }
-  final baseName = extension.isEmpty
-      ? fileName
-      : fileName.substring(0, fileName.length - extension.length);
-  final maxBaseNameLength = _cryptoFallbackFileNameMaxLength - extension.length;
-  if (maxBaseNameLength <= 0) {
-    return _cryptoFallbackDefaultFileName;
-  }
-  final truncatedBaseName = _truncateCryptoString(
-    baseName,
-    maxBaseNameLength,
-  ).trim().replaceAll(_cryptoTrailingWindowsDotsAndSpacesPattern, '');
-  if (_isCryptoEmptyFileName(truncatedBaseName)) {
-    return _cryptoFallbackDefaultFileName;
-  }
-  return '$truncatedBaseName$extension';
 }
 
 String sanitizeCryptoExtension(String extension) {

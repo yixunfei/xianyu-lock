@@ -1,19 +1,11 @@
+import '../../../core/encoding/plaintext_utf8.dart';
 import 'text_crypto_page_contracts.dart';
 import 'text_crypto_page_dependencies.dart';
 import '../../../features/secure_communication/communication_artifacts.dart';
 
 export 'text_crypto_page_contracts.dart';
 
-// Dart strips an initial UTF-8 BOM. Keep it for byte-exact encrypted text.
-String decodeTextCryptoPlaintext(Uint8List bytes) {
-  final text = utf8.decode(bytes);
-  return bytes.length >= 3 &&
-          bytes[0] == 0xef &&
-          bytes[1] == 0xbb &&
-          bytes[2] == 0xbf
-      ? '\ufeff$text'
-      : text;
-}
+String decodeTextCryptoPlaintext(Uint8List bytes) => decodePlaintextUtf8(bytes);
 
 const int textCryptoMaxSynchronousSizeDisplayCodeUnits = 64 * 1024;
 

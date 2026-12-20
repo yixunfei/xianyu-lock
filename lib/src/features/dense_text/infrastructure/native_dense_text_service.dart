@@ -1,3 +1,5 @@
+import '../../../core/encoding/plaintext_utf8.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -157,7 +159,7 @@ DenseTextResult _extract(
     confirmedKdfCost: cost,
   );
   try {
-    final text = utf8.decode(plaintext);
+    final text = decodePlaintextUtf8(plaintext);
     return DenseTextResult(
       text: text,
       payloadBytes: plaintext.length,

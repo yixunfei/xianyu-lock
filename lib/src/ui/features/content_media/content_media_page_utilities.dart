@@ -1,3 +1,5 @@
+import '../../../core/encoding/plaintext_utf8.dart';
+
 import 'package:path/path.dart' as path;
 
 import 'content_media_page_base.dart';
@@ -243,7 +245,7 @@ mixin ContentMediaPageUtilities<TConfig extends ContentMediaPageConfig>
       return null;
     }
     try {
-      return utf8.decode(result.plainBytes, allowMalformed: false);
+      return decodePlaintextUtf8(result.plainBytes);
     } catch (_) {
       return null;
     }

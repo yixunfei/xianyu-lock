@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:cipher_vault_toolbox/src/ui/features/file_crypto/file_crypto_output_export.dart'
+    show resolveFileCryptoTemporaryExportTarget;
 
 import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_service.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_picker_interaction.dart';
@@ -19,6 +23,7 @@ void main() {
   _registerFileCryptoSavePathTimeoutRejectsItsLatePlatformResult();
 
   _registerFileCryptoUsesAUniqueAppOwnedFallbackOnlyForUnimplemented();
+  _registerLongExportNames();
 
   _registerFileCryptoRejectsRelativeSavePathsBeforeExportWork();
 
@@ -214,6 +219,35 @@ void _registerFileCryptoUsesAUniqueAppOwnedFallbackOnlyForUnimplemented() {
     expect(existing.readAsBytesSync(), const <int>[1, 2, 3]);
     expect(File(result.path!).existsSync(), isFalse);
   });
+}
+
+void _registerLongExportNames() {
+  test(
+    'fallback export budgets UTF-8 for the actual collision number',
+    () async {
+      final directory = _temporaryDirectory('names');
+      final name = '${'文' * 83}a.vsc';
+      expect(utf8.encode(name), hasLength(254));
+      final original = File(path.join(directory.path, name));
+      await original.writeAsBytes([42]);
+      for (var index = 1; index <= 10; index++) {
+        final result = await resolveFileCryptoTemporaryExportTarget(
+          dialogTitle: 'Test',
+          fileName: name,
+          extension: 'vsc',
+          interactionCoordinator: ToolboxPickerInteractionCoordinator(),
+          isCurrent: () => true,
+          savePicker: () async => throw UnimplementedError(),
+          fallbackExportDirectoryForTesting: directory,
+        );
+        final leaf = path.basename(result.path!);
+        expect(utf8.encode(leaf).length, lessThanOrEqualTo(255));
+        expect(leaf, '${'文' * (index == 10 ? 82 : 83)}_$index.vsc');
+        await File(result.path!).writeAsBytes([index]);
+      }
+      expect(await original.readAsBytes(), [42]);
+    },
+  );
 }
 
 void _registerFileCryptoRejectsRelativeSavePathsBeforeExportWork() {

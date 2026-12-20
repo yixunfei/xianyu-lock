@@ -164,8 +164,6 @@ final class ToolboxPublicSpaceDownloadStore {
     required String fileName,
     required ToolboxPublicShareCancellationToken cancellationToken,
   }) async {
-    final extension = path.extension(fileName);
-    final stem = path.basenameWithoutExtension(fileName);
     final token = ToolboxPublicShareFileNames.randomOpaqueToken();
     final pending = File(path.join(directory.path, '.cvt-$token.pending'));
     await pending.create(exclusive: true);
@@ -179,10 +177,10 @@ final class ToolboxPublicSpaceDownloadStore {
       );
       for (var index = 0; index < 10000; index++) {
         cancellationToken.throwIfCancelled();
-        final suffix = index == 0 ? '' : '-$index';
-        final candidate = File(
-          path.join(directory.path, '$stem$suffix$extension'),
-        );
+        final name = index == 0
+            ? fileName
+            : ToolboxPublicShareFileNames.numberedDownloadName(fileName, index);
+        final candidate = File(path.join(directory.path, name));
         try {
           return publishNewFile(pending, candidate);
         } on PathExistsException {

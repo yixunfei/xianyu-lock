@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../../../features/secure_communication/communication_artifacts.dart';
 import '../../../services/toolbox_secure_clipboard.dart';
 import '../../shared/sensitive_clipboard_coordinator.dart';
+import 'pending_ciphertext_dialog.dart';
 import 'secure_communication_status_banner.dart';
 
 /// Explicit, foreground LAN operations share the durable panel's operation owner.
@@ -135,27 +136,46 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
         (bytes[0] == 192 && bytes[1] == 168);
   }
 
+  void _stopPolling() {
+    _timer?.cancel();
+    _timer = null;
+    _expectedPeer = null;
+    _status = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant SecureCommunicationLanPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) _stopPolling();
+  }
+
   void _poll() {
-    if (!mounted || !widget.controller.open) {
-      if (mounted && _status != null) setState(() => _status = null);
+    if (!mounted) return;
+    if (!widget.controller.open) {
+      setState(_stopPolling);
+      widget.onPeerChanged?.call('');
       return;
     }
     try {
       final status = widget.controller.status(peerCode: _expectedPeer);
-      if (mounted) setState(() => _status = status);
+      setState(() => _status = status);
     } on Object {
-      if (mounted) {
-        setState(() {
-          _status = null;
-          _expectedPeer = null;
-        });
-        _showNotice(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.lan_panel.lan_window_closed_or_connection_information_expired_open',
-          ),
-          error: true,
-        );
+      final open = widget.controller.open;
+      if (open) {
+        _expectedPeer = null;
+        _status = null;
+      } else {
+        _stopPolling();
       }
+      widget.onPeerChanged?.call('');
+      _showNotice(
+        _i18n.t(
+          open
+              ? 'toolbox.crypto.secure_communication.status.lan_invalid_input'
+              : 'toolbox.crypto.secure_communication.lan_panel.lan_window_closed_or_connection_information_expired_open',
+        ),
+        error: true,
+      );
     }
   }
 
@@ -164,15 +184,16 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
       _notice = null;
       _noticeError = false;
     });
+    final controller = widget.controller;
     await widget.run(action);
-    if (widget.controller.open) {
+    if (!mounted || !identical(controller, widget.controller)) return;
+    if (controller.open) {
       _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => _poll());
-    } else {
-      _timer?.cancel();
-      _timer = null;
     }
     _poll();
-    widget.onPeerChanged?.call(_peer.text.trim());
+    if (controller.open && _status != null) {
+      widget.onPeerChanged?.call(_expectedPeer ?? '');
+    }
   }
 
   @override
@@ -314,11 +335,8 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
             key: const ValueKey('communication_lan_stop'),
             onPressed: () {
               widget.controller.stop();
-              widget.onPeerChanged?.call(_peer.text.trim());
-              setState(() {
-                _status = null;
-                _expectedPeer = null;
-              });
+              setState(_stopPolling);
+              widget.onPeerChanged?.call('');
             },
             child: Text(
               _i18n.t(
@@ -351,8 +369,9 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
     children: [
       TextField(
         controller: _peer,
-        onChanged: (value) {
-          widget.onPeerChanged?.call(value.trim());
+        onChanged: (_) {
+          _expectedPeer = null;
+          widget.onPeerChanged?.call('');
           setState(() {});
         },
         enabled: enabled,
@@ -385,6 +404,7 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
             onPressed: enabled
                 ? () => _run(() async {
                     final code = _peer.text.trim();
+                    _expectedPeer = null;
                     widget.controller.status(peerCode: code);
                     _expectedPeer = code;
                   })
@@ -404,10 +424,11 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
                     widget.outgoing!.kind != 'snapshot' &&
                     widget.sendOutgoing != null
                 ? () => _run(() async {
-                    await widget.sendOutgoing!(
-                      widget.outgoing!,
-                      _peer.text.trim(),
-                    );
+                    final code = _peer.text.trim();
+                    _expectedPeer = null;
+                    widget.controller.status(peerCode: code);
+                    _expectedPeer = code;
+                    await widget.sendOutgoing!(widget.outgoing!, code);
                   })
                 : null,
             icon: const Icon(Icons.send_outlined),
@@ -469,44 +490,13 @@ class _LanPanelState extends State<SecureCommunicationLanPanel> {
   );
 
   Future<void> _confirmDiscardPending() async {
-    final discard = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.lan_panel.discard_pending_ciphertext',
-          ),
-        ),
-        content: Text(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.lan_panel.this_permanently_deletes_the_only_local_copy_and',
-          ),
-        ),
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(
-              _i18n.t('toolbox.crypto.secure_communication.lan_panel.keep'),
-            ),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-              foregroundColor: Theme.of(context).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              _i18n.t(
-                'toolbox.crypto.secure_communication.lan_panel.discard_permanently',
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (discard == true && mounted) {
-      setState(widget.controller.discardPending);
+    final controller = widget.controller;
+    final discard = await confirmDiscardPendingCiphertext(context);
+    if (discard == true &&
+        mounted &&
+        identical(controller, widget.controller) &&
+        !controller.busy) {
+      setState(controller.discardPending);
     }
   }
 

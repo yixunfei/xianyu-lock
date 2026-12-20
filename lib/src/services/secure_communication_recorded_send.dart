@@ -93,7 +93,7 @@ final class SecureCommunicationRecordedSend {
         ),
       ],
     );
-    await _write(records, record);
+    await _claim(records, record, existing);
     var started = false;
     try {
       final receipt = await _dispatch(
@@ -124,6 +124,31 @@ final class SecureCommunicationRecordedSend {
         task: task,
         error: error,
         recoveryCarrierFor: recoveryCarrierFor,
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> _claim(
+    SecureCommunicationSendRecordStore records,
+    SecureCommunicationSendRecord record,
+    SecureCommunicationSendRecord? previous,
+  ) async {
+    try {
+      await _write(records, record);
+    } on SecureCommunicationDuplicateSendException {
+      rethrow;
+    } on Object catch (error) {
+      // Dispatch has not been entered. A lost write acknowledgement may
+      // nevertheless have left this exact attempt pending on disk.
+      await _confirmUnsentFailure(
+        records,
+        record.settle(
+          SecureCommunicationSendRecordStatus.failed,
+          publicCarrier: record.publicCarrier,
+        ),
+        previous: previous,
+        allowUnchanged: error is! TimeoutException,
       );
       rethrow;
     }
@@ -164,20 +189,64 @@ final class SecureCommunicationRecordedSend {
         started ||
         task.committed ||
         error is SecureTransportIndeterminateException;
+    final settled = record.settle(
+      uncertain
+          ? SecureCommunicationSendRecordStatus.indeterminate
+          : SecureCommunicationSendRecordStatus.failed,
+      publicCarrier: _recoveryReference(record, recoveryCarrierFor),
+    );
     try {
-      await _write(
-        records,
-        record.settle(
-          uncertain
-              ? SecureCommunicationSendRecordStatus.indeterminate
-              : SecureCommunicationSendRecordStatus.failed,
-          publicCarrier: _recoveryReference(record, recoveryCarrierFor),
-        ),
-      );
+      await _write(records, settled);
+    } on Object {
+      // A failed acknowledgement can follow a successful write. Reconcile
+      // only an unbound, definitely unsent attempt. Never replay dispatch.
+      if (uncertain || record.transportOperationId != null) {
+        throw const SecureTransportIndeterminateException();
+      }
+      await _confirmUnsentFailure(records, settled);
+    }
+    if (uncertain) throw const SecureTransportIndeterminateException();
+  }
+
+  Future<void> _confirmUnsentFailure(
+    SecureCommunicationSendRecordStore records,
+    SecureCommunicationSendRecord failed, {
+    SecureCommunicationSendRecord? previous,
+    bool allowUnchanged = false,
+  }) async {
+    try {
+      final current = await records
+          .read(failed.logicalOperationId)
+          .timeout(const Duration(seconds: 5));
+      // A rejected claim may leave the original retryable head (or no
+      // record at all). Never create a failed record for an absent claim.
+      if (allowUnchanged) {
+        if (current == null && previous == null) return;
+        if (current != null &&
+            previous != null &&
+            current.logicalOperationId == previous.logicalOperationId &&
+            current.attemptId == previous.attemptId &&
+            current.attemptNumber == previous.attemptNumber &&
+            current.canRetry) {
+          return;
+        }
+      }
+      if (current == null ||
+          current.logicalOperationId != failed.logicalOperationId ||
+          current.attemptId != failed.attemptId ||
+          current.attemptNumber != failed.attemptNumber ||
+          current.transportOperationId != null) {
+        throw const SecureTransportIndeterminateException();
+      }
+      if (current.status == SecureCommunicationSendRecordStatus.failed) return;
+      if (current.status != SecureCommunicationSendRecordStatus.pending) {
+        throw const SecureTransportIndeterminateException();
+      }
+      // The store validates the attempt identity again under its write lock.
+      await _write(records, failed);
     } on Object {
       throw const SecureTransportIndeterminateException();
     }
-    if (uncertain) throw const SecureTransportIndeterminateException();
   }
 
   /// Retains a confirmed-but-unverified upload location with the terminal

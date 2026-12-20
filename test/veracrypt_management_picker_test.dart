@@ -3,6 +3,8 @@ library;
 
 import 'dart:io';
 
+import 'package:cipher_vault_toolbox/src/ui/features/veracrypt/veracrypt_page_streaming_creation.dart';
+
 import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_service.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_picker_interaction.dart';
 import 'package:cipher_vault_toolbox/src/ui/features/veracrypt/veracrypt_management_picker.dart';
@@ -10,6 +12,23 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('staging cleanup only removes an acquired session', () async {
+    final root = await Directory.systemTemp.createTemp('staging-test-');
+    addTearDown(() => root.delete(recursive: true));
+    final existing = await root.createTemp('session_');
+    final marker = await File('${existing.path}/old.hc').writeAsBytes([7]);
+    final failed = VeraCryptCreationStaging();
+    await expectLater(
+      failed.createIn(_FailingRoot(root)),
+      throwsA(isA<FileSystemException>()),
+    );
+    await failed.clear();
+    final active = VeraCryptCreationStaging();
+    final child = await active.createIn(root);
+    await active.clear();
+    expect(await child.exists(), isFalse);
+    expect(await marker.readAsBytes(), [7]);
+  });
   _registerFilePickerTest();
   _registerRejectsActiveContainerTest();
   _registerFolderPickerTest();
@@ -175,4 +194,17 @@ void _registerFolderRevalidationTest() {
       await parent.delete(recursive: true);
     }
   });
+}
+
+final class _FailingRoot extends Fake implements Directory {
+  _FailingRoot(this.root);
+  final Directory root;
+  @override
+  Future<Directory> createTemp([String? prefix]) async =>
+      throw const FileSystemException();
+  @override
+  Future<bool> exists() => root.exists();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      root.delete(recursive: recursive);
 }

@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../../../core/encoding/published_file_name.dart';
 import '../../../core/security/sensitive_bytes.dart';
 import '../domain/public_space_models.dart';
 
@@ -11,7 +12,7 @@ final class ToolboxPublicShareFileNames {
   static final RegExp _safeExtension = RegExp(r'^\.[a-z0-9]{1,16}$');
 
   static String randomUploadName(String sourceName) {
-    final extension = _extensionOf(sourceName);
+    final extension = _extensionOf(sourceName)?.toLowerCase() ?? '.bin';
     return '${_randomHexToken()}$extension';
   }
 
@@ -36,18 +37,15 @@ final class ToolboxPublicShareFileNames {
         buffer.writeCharCode(unit);
       }
     }
-    var value = buffer.toString().trim().replaceFirst(RegExp(r'[. ]+$'), '');
-    if (value.isEmpty || value == '.' || value == '..') {
-      return 'public-space-download.bin';
-    }
-    if (value.length > 180) {
-      final extension = _extensionOf(value);
-      final extensionLength = extension == '.bin' ? 0 : extension.length;
-      value =
-          '${value.substring(0, 180 - extensionLength)}'
-          '${extensionLength == 0 ? '' : extension}';
-    }
-    return value;
+    final value = buffer.toString().trim().replaceFirst(RegExp(r'[. ]+$'), '');
+    final name = fitPublishedFileName(value);
+    return name.isEmpty ? 'public-space-download.bin' : name;
+  }
+
+  /// The sequence number is part of the final filesystem component.
+  static String numberedDownloadName(String safeName, int index) {
+    if (index < 1 || index > 9999) throw RangeError.range(index, 1, 9999);
+    return fitPublishedFileName(safeName, suffix: '-$index');
   }
 
   static ToolboxPublicSharePayload randomizedPayload(
@@ -71,13 +69,13 @@ final class ToolboxPublicShareFileNames {
     );
   }
 
-  static String _extensionOf(String sourceName) {
+  static String? _extensionOf(String sourceName) {
     final lastDot = sourceName.lastIndexOf('.');
     if (lastDot <= 0 || lastDot == sourceName.length - 1) {
-      return '.bin';
+      return null;
     }
-    final candidate = sourceName.substring(lastDot).toLowerCase();
-    return _safeExtension.hasMatch(candidate) ? candidate : '.bin';
+    final candidate = sourceName.substring(lastDot);
+    return _safeExtension.hasMatch(candidate.toLowerCase()) ? candidate : null;
   }
 
   static String _randomHexToken() {

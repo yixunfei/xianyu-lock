@@ -11,6 +11,7 @@ mixin PasswordVaultV1PageMutations<TWidget extends StatefulWidget>
     required FutureOr<void> Function(PasswordVaultV1PageMutationLease lease)
     mutate,
     bool Function()? shouldCommit,
+    PasswordVaultV1UserStatus Function()? resultStatus,
     String busyKey = 'toolbox.crypto.common.working',
   }) async {
     passwordVaultV1BeginBusy(busyKey);
@@ -35,6 +36,7 @@ mixin PasswordVaultV1PageMutations<TWidget extends StatefulWidget>
                   result: result,
                   isCurrent: isCurrent,
                   successKey: successKey,
+                  resultStatus: resultStatus,
                 ),
           );
     } finally {
@@ -112,6 +114,7 @@ mixin PasswordVaultV1PageMutations<TWidget extends StatefulWidget>
     result,
     required bool isCurrent,
     required String successKey,
+    PasswordVaultV1UserStatus Function()? resultStatus,
   }) {
     passwordVaultV1InvalidateSecretAuthorization();
     final rollback = result.anchor;
@@ -138,10 +141,26 @@ mixin PasswordVaultV1PageMutations<TWidget extends StatefulWidget>
     if (!retainedSession) {
       passwordVaultV1LockVault(silent: true);
     }
-    passwordVaultV1ShowCommitStatuses(result, successKey: successKey);
-    if (result.fileWasCommitted &&
+    final lockedAfterCommit =
+        result.fileWasCommitted &&
         result.anchorWasSynchronized &&
-        !retainedSession) {
+        !retainedSession;
+    if (resultStatus != null &&
+        (result.fileWasCommitted || result.wasUnchanged)) {
+      passwordVaultV1ShowUserStatus(
+        resultStatus().withWarnings([
+          ...passwordVaultV1ErrorMapper.fromCommit(
+            result,
+            successKey: successKey,
+          ),
+          if (lockedAfterCommit)
+            passwordVaultV1ErrorMapper.committedSessionLocked(),
+        ]),
+      );
+      return;
+    }
+    passwordVaultV1ShowCommitStatuses(result, successKey: successKey);
+    if (lockedAfterCommit) {
       passwordVaultV1ShowUserStatus(
         passwordVaultV1ErrorMapper.committedSessionLocked(),
       );

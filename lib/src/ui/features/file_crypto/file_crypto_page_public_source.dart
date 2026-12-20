@@ -304,6 +304,7 @@ mixin FileCryptoPagePublicSource<TConfig extends FileCryptoPageConfig>
     fileCryptoDownloadingSource = false;
     fileCryptoPublicSourceProgress = null;
     if (wasDownloading) {
+      fileCryptoStatusMessage = null;
       fileCryptoOperationEpoch.invalidate();
       fileCryptoBusy = false;
     }

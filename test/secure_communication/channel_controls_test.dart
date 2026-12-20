@@ -1,6 +1,9 @@
 import 'package:cipher_vault_toolbox/src/services/secure_communication_channel_session.dart';
 
 import 'dart:convert';
+
+import 'package:cipher_vault_toolbox/src/features/secure_communication/application/transport_ports.dart';
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -93,6 +96,7 @@ void _widgetTests() {
   });
 
   _mailboxPhaseTests();
+  _mailboxLengthTests();
   _layoutAndConfigurationTests();
 }
 
@@ -233,5 +237,64 @@ void _layoutAndConfigurationTests() {
     await tester.pumpAndSettle();
     expect(returned?.capability.bucketBytes, 500);
     expect(tester.takeException(), isNull);
+  });
+}
+
+void _mailboxLengthTests() {
+  testWidgets('incoming length remains editable while outgoing is retained', (
+    tester,
+  ) async {
+    final session = channelSession();
+    addTearDown(session.dispose);
+    final artifact = channelArtifact();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SecureCommunicationChannelPanel(
+              session: session,
+              enabled: true,
+              outgoing: artifact,
+              selectedTransport: SecureTransportKind.mailbox,
+              run: (action) async {
+                try {
+                  await action();
+                } on SecureTransportCancelledException {
+                  return;
+                }
+              },
+              send: () async {},
+              save: () async {},
+              importFile: () async {},
+              cancel: session.cancel,
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final sending in [true, false]) {
+      final button = find.byKey(
+        ValueKey(
+          sending
+              ? 'communication_mailbox_configure_send'
+              : 'communication_mailbox_configure',
+        ),
+      );
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('mailbox_object_bytes'));
+      final length = tester.widget<TextField>(field);
+      expect(length.readOnly, sending);
+      if (sending) {
+        expect(length.controller!.text, artifact.encode().length.toString());
+      } else {
+        expect(length.controller!.text, isEmpty);
+        await tester.enterText(field, '123');
+        expect(length.controller!.text, '123');
+      }
+      Navigator.pop(tester.element(field));
+      await tester.pumpAndSettle();
+    }
   });
 }

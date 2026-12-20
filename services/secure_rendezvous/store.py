@@ -69,18 +69,25 @@ def _transactional(method):
     def wrapped(self, *args, **kwargs):
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
+            rejection = None
             try:
-                self._advance_clock()
-                result = method(self, *args, **kwargs)
-            except RendezvousError:
-                # Expiration/clock-floor maintenance remains committed even
-                # when the requested operation is rejected.
+                try:
+                    self._advance_clock()
+                    result = method(self, *args, **kwargs)
+                except RendezvousError as error:
+                    # Commit expiration/clock maintenance before reporting rejection.
+                    rejection = error
                 self._db.commit()
-                raise
             except BaseException:
-                self._db.rollback()
+                if self._db.in_transaction:
+                    try:
+                        self._db.rollback()
+                    except BaseException:
+                        # Never let another request inherit an uncertain transaction.
+                        self._db.close()
                 raise
-            self._db.commit()
+            if rejection is not None:
+                raise rejection
             return result
     return wrapped
 
@@ -89,8 +96,16 @@ class RendezvousStore:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._lock = threading.RLock()
+        self._db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        try:
+            with self._db:
+                self._initialize()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _initialize(self) -> None:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("PRAGMA busy_timeout=2000")
@@ -102,7 +117,6 @@ class RendezvousStore:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0, 1) or (version == 0 and self._db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rooms'").fetchone()):
-            self._db.close()
             raise ValueError("Unsupported rendezvous schema; use a fresh deployment store")
         self._db.execute("""CREATE TABLE IF NOT EXISTS rooms(
                 route_digest BLOB PRIMARY KEY,
@@ -123,10 +137,10 @@ class RendezvousStore:
                 next_route INTEGER NOT NULL,
                 clock_floor INTEGER NOT NULL
             )""")
-        self._db.execute("INSERT OR IGNORE INTO allocation_state VALUES(1,?,1,?)",
+        self._db.execute("INSERT OR IGNORE INTO allocation_state(id, generation, next_route, clock_floor) "
+                         "VALUES(1,?,1,?)",
                          (secrets.token_bytes(8), int(time.time())))
         self._db.execute("PRAGMA user_version=1")
-        self._db.commit()
 
     def _advance_clock(self):
         floor = self._db.execute("SELECT clock_floor FROM allocation_state WHERE id=1").fetchone()[0]
@@ -164,7 +178,9 @@ class RendezvousStore:
             route_digest = _digest(route)
             try:
                 self._db.execute(
-                    "INSERT INTO rooms(route_digest, creator_token_digest, peer_token_digest, binding_digest, expires) VALUES(?,?,?,?,?)",
+                    "INSERT INTO rooms(route_digest, creator_token_digest, peer_token_digest, binding_digest, expires, "
+                    "creator_offer, peer_offer, creator_deleted, peer_deleted, creator_fetched, peer_fetched) "
+                    "VALUES(?,?,?,?,?,NULL,NULL,0,0,0,0)",
                     (route_digest, _digest(creator), _digest(peer), binding_digest, now + ttl),
                 )
                 return RoomCredentials(_encode(route), _encode(creator), _encode(peer), _encode(binding_digest), now + ttl)

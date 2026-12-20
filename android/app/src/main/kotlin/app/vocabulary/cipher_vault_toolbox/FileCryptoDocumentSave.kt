@@ -211,7 +211,7 @@ internal class FileCryptoDocumentSave(
         @Volatile private var started = false
         private var stream: Closeable? = null
 
-        val failureOutcome: String get() = if (started) "indeterminate" else "cancelled"
+        val failureOutcome: String get() = documentSaveFailureOutcome(started, cancelled)
 
         @Synchronized fun beginWrite() {
             check(!cancelled)
@@ -270,4 +270,10 @@ internal class FileCryptoDocumentSave(
             "name" to name,
         )
     }
+}
+
+internal fun documentSaveFailureOutcome(started: Boolean, cancelled: Boolean): String = when {
+    started -> "indeterminate"
+    cancelled -> "cancelled"
+    else -> "failedBeforeWrite"
 }

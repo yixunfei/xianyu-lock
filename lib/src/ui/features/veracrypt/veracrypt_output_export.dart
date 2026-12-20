@@ -1,7 +1,7 @@
-import '../../../core/security/sensitive_bytes.dart';
-
 import 'package:path/path.dart' as path;
 
+import '../../../core/encoding/published_file_name.dart';
+import '../../../core/security/sensitive_bytes.dart';
 import '../../../services/toolbox_crypto_file_store.dart';
 import 'veracrypt_page_dependencies.dart';
 
@@ -240,12 +240,10 @@ Future<File> _availableVeraCryptFallbackDestination({
   required Directory directory,
   required String fileName,
 }) async {
-  final extension = path.extension(fileName);
-  final stem = extension.isEmpty
-      ? fileName
-      : fileName.substring(0, fileName.length - extension.length);
   for (var index = 0; index <= 100; index += 1) {
-    final candidateName = index == 0 ? fileName : '$stem ($index)$extension';
+    final candidateName = index == 0
+        ? fileName
+        : fitPublishedFileName(fileName, suffix: ' ($index)');
     final candidate = File(path.join(directory.path, candidateName));
     if (await FileSystemEntity.type(candidate.path, followLinks: false) ==
         FileSystemEntityType.notFound) {

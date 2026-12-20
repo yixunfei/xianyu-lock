@@ -124,6 +124,7 @@ final class SecureTransportRegistry implements SecureTransportPort {
         totalTimeout: totalTimeout,
         isCurrent: isCurrent,
       );
+      _checkExactLength(selected.capability, capsule);
       if (capsule.byteLength > selected.capability.maxBytes) {
         throw StateError('Selected transport cannot carry this capsule.');
       }
@@ -142,6 +143,43 @@ final class SecureTransportRegistry implements SecureTransportPort {
     } finally {
       clock.stop();
       _inFlightCapsules.remove(capsuleKey);
+    }
+  }
+
+  /// Resolve an automatic choice once for the whole recorded attempt.
+  /// sendExact rechecks only this route after persistence. Losing admission
+  /// cannot silently start another route under the same write-ahead record.
+  Future<SecureTransportSelection?> preflightSend({
+    required OpaqueDeliveryCapsule capsule,
+    required SecureTransportSelection selection,
+    required bool Function() isCurrent,
+  }) async {
+    _validateSelection(selection);
+    try {
+      final selected = await _selectForSend(
+        selection,
+        clock: Stopwatch()..start(),
+        totalTimeout: const Duration(seconds: 35),
+        isCurrent: isCurrent,
+      );
+      _checkExactLength(selected.capability, capsule);
+      return SecureTransportSelection(
+        kind: selected.capability.kind,
+        explicitUserChoice: selection.explicitUserChoice,
+      );
+    } on CommunicationOperationIssue catch (issue) {
+      if (issue != CommunicationOperationIssue.transportUnavailable) rethrow;
+      return null;
+    }
+  }
+
+  static void _checkExactLength(
+    SecureTransportCapability capability,
+    OpaqueDeliveryCapsule capsule,
+  ) {
+    if (capability.requiresExactBytes &&
+        capsule.byteLength != capability.maxBytes) {
+      throw SecureTransportLengthMismatch(capability.kind);
     }
   }
 

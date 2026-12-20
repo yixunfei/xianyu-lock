@@ -54,12 +54,16 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
   }
 
   @override
-  Future<void> receiveArtifact(SecureCommunicationArtifact artifact) async {
+  Future<void> receiveArtifact(
+    SecureCommunicationArtifact artifact, {
+    VoidCallback? beforeDispatch,
+  }) async {
     SecureCommunicationDiagnostics.record(
       CommunicationDiagnosticEvent.artifactReceived,
       code: SecureCommunicationArtifact.kinds.toList().indexOf(artifact.kind),
     );
     if (artifact.kind == 'invitation') {
+      beforeDispatch?.call();
       await importInvitation(artifact);
       return;
     }
@@ -67,6 +71,7 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
       final key = sessionKey!;
       final owner = workflow;
       await _requireResultSession(key, owner);
+      beforeDispatch?.call();
       final restored = await owner.restoreSnapshot(
         sessionKey: key,
         currentSlot: slot(),
@@ -81,17 +86,7 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
       }
       return;
     }
-    final operation = switch (artifact.kind) {
-      'bootstrap' => SecureCommunicationDurableJobOperation.recipientJoin,
-      'bootstrapAck' =>
-        SecureCommunicationDurableJobOperation.initiatorBootstrapAck,
-      'message' => SecureCommunicationDurableJobOperation.applicationReceive,
-      'commit' => SecureCommunicationDurableJobOperation.commitReceive,
-      'commitAck' => SecureCommunicationDurableJobOperation.commitAck,
-      'updateRequest' =>
-        SecureCommunicationDurableJobOperation.updateRequestReceive,
-      _ => throw const FormatException('Unsupported artifact.'),
-    };
+    final operation = _receiveOperation(artifact.kind);
     final current = slot();
     await _executeSessionOperation(
       operation,
@@ -105,6 +100,7 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
           ? current
           : 0,
       wire: artifact.bytes,
+      beforeDispatch: beforeDispatch,
     );
   }
 
@@ -209,12 +205,14 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
     int initialEpoch = 0,
     int updateSlot = 0,
     int? currentSlot,
+    VoidCallback? beforeDispatch,
   }) async {
     final key = sessionKey!;
     final owner = workflow;
     await _requireResultSession(key, owner);
     final result = await owner.execute(
       sessionKey: key,
+      beforeDispatch: beforeDispatch,
       operation: operation,
       currentSlot: currentSlot ?? slot(),
       wire: wire,
@@ -516,3 +514,16 @@ mixin SecureCommunicationMessageActions<T extends StatefulWidget>
     }
   }
 }
+
+SecureCommunicationDurableJobOperation _receiveOperation(String kind) =>
+    switch (kind) {
+      'bootstrap' => SecureCommunicationDurableJobOperation.recipientJoin,
+      'bootstrapAck' =>
+        SecureCommunicationDurableJobOperation.initiatorBootstrapAck,
+      'message' => SecureCommunicationDurableJobOperation.applicationReceive,
+      'commit' => SecureCommunicationDurableJobOperation.commitReceive,
+      'commitAck' => SecureCommunicationDurableJobOperation.commitAck,
+      'updateRequest' =>
+        SecureCommunicationDurableJobOperation.updateRequestReceive,
+      _ => throw const FormatException('Unsupported artifact.'),
+    };

@@ -111,17 +111,11 @@ Future<List<VeraCryptManagementPickedFile>?> _materializeManagementFiles(
         'A selected import source is not a regular file.',
       );
     }
-    final length = await providerReadBudget.waitFor<int>(
-      File(absolutePath).length(),
-      timeoutMessage: 'Selected file metadata timed out.',
+    final length = await _validateManagementSize(
+      absolutePath,
+      providerReadBudget,
+      expected: file.size,
     );
-    if (length < 0 ||
-        length > 0xffffffff ||
-        (file.size > 0 && file.size != length)) {
-      throw const ToolboxCryptoException(
-        'A selected import source changed or exceeds the FAT limit.',
-      );
-    }
     final name = path.basename(absolutePath);
     _validateManagementName(name);
     if (!seenPaths.add(_platformPathIdentity(absolutePath))) {
@@ -424,6 +418,7 @@ Future<void> _scanManagementDirectory({
             'The selected folder exceeds the safe file limit.',
           );
         }
+        await _validateManagementSize(absolutePath, budget);
         files.add(
           VeraCryptManagementPickedFile(
             absolutePath: absolutePath,
@@ -500,13 +495,27 @@ String _normalizeAbsoluteProviderPath(String? rawPath) {
   return absolutePath;
 }
 
+Future<int> _validateManagementSize(
+  String absolutePath,
+  CryptoProviderReadBudget budget, {
+  int expected = 0,
+}) async {
+  final length = await budget.waitFor<int>(
+    File(absolutePath).length(),
+    timeoutMessage: 'Selected file metadata timed out.',
+  );
+  if (length < 0 ||
+      length > ToolboxVeraCryptImportSource.maximumFileBytes ||
+      (expected > 0 && expected != length)) {
+    throw const ToolboxCryptoException(
+      'A selected import source changed or exceeds the FAT limit.',
+    );
+  }
+  return length;
+}
+
 void _validateManagementName(String name) {
-  if (name.isEmpty ||
-      name != name.trim() ||
-      name == '.' ||
-      name == '..' ||
-      name.length > 255 ||
-      name.contains(RegExp(r'[\x00-\x1f<>:"/\\|?*]'))) {
+  if (!ToolboxVeraCryptImportSource.validComponent(name)) {
     throw const ToolboxCryptoException(
       'A selected import source name is invalid for FAT.',
     );

@@ -27,10 +27,24 @@ def route_digest(route: str) -> bytes:
     return hashlib.sha256(b"cvt-ciphertext-route-v1\0" + decoded).digest()
 
 
+def connect_store(path: Path, *, pragmas: tuple[str, ...] = (
+    "journal_mode=WAL", "synchronous=FULL", "busy_timeout=2000",
+)) -> sqlite3.Connection:
+    """Transfer ownership to the caller only after configuration succeeds."""
+    connection = sqlite3.connect(path, timeout=2, isolation_level=None)
+    try:
+        for pragma in pragmas:
+            connection.execute(f"PRAGMA {pragma}")
+        return connection
+    except BaseException:
+        connection.close()
+        raise
+
+
 def install_clock(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE TABLE IF NOT EXISTS service_clock "
                        "(id INTEGER PRIMARY KEY CHECK(id=1), floor INTEGER NOT NULL)")
-    connection.execute("INSERT OR IGNORE INTO service_clock VALUES (1,0)")
+    connection.execute("INSERT OR IGNORE INTO service_clock(id, floor) VALUES (1,0)")
 
 
 def effective_time(connection: sqlite3.Connection, wall_time: int) -> int:
@@ -72,11 +86,7 @@ class CiphertextStore:
             connection.execute("CREATE INDEX IF NOT EXISTS slots_active ON slots(expires, size) WHERE state != 2")
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=FULL")
-        connection.execute("PRAGMA busy_timeout=2000")
-        return connection
+        return connect_store(self.path)
 
     def provision(self, size: int, lifetime: int) -> str:
         return self.provision_batch([size], lifetime)[0]
@@ -109,7 +119,7 @@ class CiphertextStore:
                 raise ValueError("Ciphertext store capacity exhausted")
             try:
                 connection.execute(
-                    "INSERT INTO slots VALUES (?, ?, ?, 0, NULL)",
+                    "INSERT INTO slots(route, size, expires, state, body) VALUES (?, ?, ?, 0, NULL)",
                     (digest, size, now + lifetime),
                 )
             except sqlite3.IntegrityError:
@@ -140,7 +150,7 @@ class CiphertextStore:
             if count + len(sizes) > MAX_ROUTES or reserved + sum(sizes) > MAX_STORED_BYTES:
                 raise ValueError("Ciphertext store capacity exhausted")
             connection.executemany(
-                "INSERT INTO slots VALUES (?, ?, ?, 0, NULL)",
+                "INSERT INTO slots(route, size, expires, state, body) VALUES (?, ?, ?, 0, NULL)",
                 [(route_digest(route), size, now + lifetime) for route, size in zip(routes, sizes)],
             )
             connection.commit()

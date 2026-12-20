@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as path;
 
 import 'steganography_page_base.dart';
 import 'steganography_page_dependencies.dart';
@@ -150,14 +149,6 @@ mixin SteganographyPageLocalManagement<TConfig extends SteganographyPageConfig>
       });
     }
     return matched;
-  }
-
-  @override
-  String steganographyFingerprintBaseName() {
-    final name =
-        steganographySourceName ?? steganographyFileName ?? 'stego_media';
-    final baseName = path.basenameWithoutExtension(name).trim();
-    return baseName.isEmpty ? 'stego_media' : baseName;
   }
 
   @override

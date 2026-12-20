@@ -54,6 +54,7 @@ final class SecureCiphertextRelayAdapter
       state: value.state,
       reasonCode: value.reasonCode,
       maxBytes: value.maxBytes,
+      requiresExactBytes: true,
     );
   }
 

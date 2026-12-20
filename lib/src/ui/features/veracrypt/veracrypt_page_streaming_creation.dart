@@ -1,3 +1,5 @@
+import 'package:path/path.dart' as path;
+
 import 'veracrypt_creation_plan.dart';
 import 'veracrypt_page_base.dart';
 import 'veracrypt_page_dependencies.dart';
@@ -9,7 +11,7 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
   Future<void> veraCryptCreateStreaming(VeraCryptUiCreatePlan plan) async {
     final operationEpoch = veraCryptBeginSensitiveOperation();
     final admissionCancellation = veraCryptRegisterKdfOperation();
-    Directory? stagingDirectory;
+    final staging = VeraCryptCreationStaging();
     Future<bool>? pendingProviderExport;
     var destinationPath = plan.destination.localPath;
     setState(() {
@@ -28,10 +30,10 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
     try {
       if (destinationPath == null) {
         final cache = await getTemporaryDirectory();
-        stagingDirectory = await Directory(
+        final stagingRoot = await Directory(
           '${cache.path}${Platform.pathSeparator}veracrypt_create',
         ).create(recursive: true);
-        stagingDirectory = await stagingDirectory.createTemp('session_');
+        final stagingDirectory = await staging.createIn(stagingRoot);
         destinationPath =
             '${stagingDirectory.path}${Platform.pathSeparator}${plan.suggestedName}';
       }
@@ -86,20 +88,16 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
     } finally {
       veraCryptActiveCreateOperation = null;
       veraCryptFinishKdfOperation(admissionCancellation);
-      final encryptedStaging = stagingDirectory;
-      if (encryptedStaging != null) {
-        final providerExport = pendingProviderExport;
-        if (providerExport != null) {
-          unawaited(
-            providerExport.then<void>(
-              (_) => _veraCryptDeleteEncryptedStaging(encryptedStaging),
-              onError: (Object _, StackTrace _) =>
-                  _veraCryptDeleteEncryptedStaging(encryptedStaging),
-            ),
-          );
-        } else {
-          await _veraCryptDeleteEncryptedStaging(encryptedStaging);
-        }
+      final providerExport = pendingProviderExport;
+      if (providerExport != null) {
+        unawaited(
+          providerExport.then<void>(
+            (_) => staging.clear(),
+            onError: (Object _, StackTrace _) => staging.clear(),
+          ),
+        );
+      } else {
+        await staging.clear();
       }
     }
   }
@@ -226,16 +224,6 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
     return exported ? plan.suggestedName : null;
   }
 
-  Future<void> _veraCryptDeleteEncryptedStaging(Directory directory) async {
-    try {
-      if (await directory.exists()) {
-        await directory.delete(recursive: true);
-      }
-    } on Object {
-      // The staging object is an encrypted container, never plaintext.
-    }
-  }
-
   String _veraCryptStreamingProgressText(
     ToolboxVeraCryptCreateProgress progress,
   ) {
@@ -308,5 +296,31 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
         },
       );
     });
+  }
+}
+
+/// A failed createTemp never transfers ownership of the shared root.
+final class VeraCryptCreationStaging {
+  Directory? _session;
+
+  Future<Directory> createIn(Directory root) async {
+    final child = await root.createTemp('session_');
+    if (!path.equals(child.parent.path, root.path) ||
+        !path.basename(child.path).startsWith('session_')) {
+      throw const FileSystemException('Invalid container staging directory.');
+    }
+    _session = child;
+    return child;
+  }
+
+  Future<void> clear() async {
+    final child = _session;
+    _session = null;
+    if (child == null) return;
+    try {
+      if (await child.exists()) await child.delete(recursive: true);
+    } on FileSystemException {
+      // Encrypted staging may still be held by a provider.
+    }
   }
 }

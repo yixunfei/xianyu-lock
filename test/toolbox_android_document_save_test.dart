@@ -40,6 +40,19 @@ void main() {
   _testPickerCancellation();
   _testWriteOutcomes();
   test(
+    'a saved source lost before writing reports failure, not cancellation',
+    () async {
+      final host = _SaveHost();
+      final pending = host.save(stream: true);
+      await host.pickStarted.future;
+      host.selection.complete('selected');
+      await host.writeStarted.future;
+      host.written.complete('failedBeforeWrite');
+      await expectLater(pending, throwsA(isA<ToolboxCryptoException>()));
+      expect(host.coordinator.active, isNull);
+    },
+  );
+  test(
     'saved output streams only after adoption, without sending a path or bytes',
     () async {
       final host = _SaveHost();

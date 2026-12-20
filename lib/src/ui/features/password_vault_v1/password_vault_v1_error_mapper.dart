@@ -14,7 +14,26 @@ final class PasswordVaultV1UserStatus {
     required this.messageKey,
     required this.kind,
     this.params,
+    this.warningKeys = const [],
   });
+
+  final List<String> warningKeys;
+
+  PasswordVaultV1UserStatus withWarnings(
+    Iterable<PasswordVaultV1UserStatus> statuses,
+  ) {
+    final warnings = statuses
+        .where((s) => s.kind == PasswordVaultV1StatusKind.warning)
+        .map((s) => s.messageKey)
+        .toList(growable: false);
+    if (warnings.isEmpty) return this;
+    return PasswordVaultV1UserStatus(
+      messageKey: messageKey,
+      params: params,
+      kind: PasswordVaultV1StatusKind.warning,
+      warningKeys: warnings,
+    );
+  }
 
   final String messageKey;
   final PasswordVaultV1StatusKind kind;

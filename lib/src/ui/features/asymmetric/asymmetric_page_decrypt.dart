@@ -1,3 +1,5 @@
+import '../../../core/encoding/plaintext_utf8.dart';
+
 import 'dart:math' as math;
 
 import 'asymmetric_page_base.dart';
@@ -62,7 +64,7 @@ mixin AsymmetricPageDecrypt<TConfig extends AsymmetricPageConfig>
       // This UI mode encrypts text, not arbitrary bytes. Reject malformed
       // UTF-8 instead of silently replacing attacker-controlled bytes with
       // U+FFFD and presenting a different plaintext to the user.
-      final plainOutput = utf8.decode(completedBytes, allowMalformed: false);
+      final plainOutput = decodePlaintextUtf8(completedBytes);
       if (!asymmetricIsOperationCurrent(operationEpoch)) {
         return;
       }

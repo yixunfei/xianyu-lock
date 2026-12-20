@@ -105,6 +105,7 @@ final class SecureRelayHttpAdapter
                   ? 'relay_deployment_verified'
                   : 'relay_endpoint_unverified'),
         maxBytes: _usable ? _capability.bucketBytes : 0,
+        requiresExactBytes: true,
       );
 
   @override

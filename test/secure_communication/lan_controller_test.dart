@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/secure_communication/secure_communication_lan_panel.dart';
+
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/communication_artifacts.dart';
 
 void main() {
+  if (Platform.isWindows) _panelTests();
   _endpointOwnershipTests();
   _receptionTests();
   _inputRejectionTests();
@@ -70,6 +76,23 @@ void _endpointOwnershipTests() {
 }
 
 void _receptionTests() {
+  test(
+    'invalid peer status preserves local endpoint and queued message',
+    () async {
+      final endpoint = _Endpoint()..incoming = _artifact().encode();
+      final controller = _controller(endpoint: endpoint);
+      await controller.start('127.0.0.1:0');
+      expect(
+        () => controller.status(peerCode: 'invalid'),
+        throwsFormatException,
+      );
+      expect(controller.status()?.queued, 1);
+      expect(endpoint.closed, isFalse);
+      await controller.receiveNext();
+      expect(endpoint.takes, 1);
+      controller.dispose();
+    },
+  );
   test('receive is explicit and retains the same artifact after a failed native prompt', () async {
     final endpoint = _Endpoint()..incoming = _artifact().encode();
     var fail = true;
@@ -207,17 +230,70 @@ class _Endpoint implements CommunicationLanEndpoint {
   }
 
   @override
-  CommunicationLanStatus status({String? peerCode}) => CommunicationLanStatus(
-    queued: incoming == null ? 0 : 1,
-    remaining: const Duration(seconds: 120),
-    discovering: false,
-    matchingPeers: 0,
-  );
+  CommunicationLanStatus status({String? peerCode}) => peerCode == 'invalid'
+      ? throw const FormatException()
+      : CommunicationLanStatus(
+          queued: incoming == null ? 0 : 1,
+          remaining: const Duration(seconds: 120),
+          discovering: false,
+          matchingPeers: 0,
+        );
   @override
   Uint8List? take() {
     takes++;
     final value = incoming;
     incoming = null;
     return value;
+  }
+}
+
+void _panelTests() {
+  for (final dispose in [true, false]) {
+    testWidgets('polls end when the listener or panel closes ($dispose)', (
+      tester,
+    ) async {
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await controller.start('127.0.0.1:0');
+      final done = Completer<void>();
+      var changes = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SecureCommunicationLanPanel(
+                controller: controller,
+                enabled: true,
+                outgoing: null,
+                run: (action) => done.future,
+                onCompleted: (_) {},
+                onPeerChanged: (_) {
+                  changes++;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      final check = find.text('Check connection information');
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await tester.pump();
+      if (dispose) await tester.pumpWidget(const SizedBox());
+      done.complete();
+      await tester.pump();
+      if (dispose) {
+        expect(changes, 0);
+      } else {
+        expect(changes, 1);
+        final stop = find.byKey(const ValueKey('communication_lan_stop'));
+        await tester.ensureVisible(stop);
+        await tester.tap(stop);
+        await tester.pump();
+        expect(changes, 2);
+        await tester.pump(const Duration(seconds: 3));
+        expect(changes, 2);
+      }
+    });
   }
 }

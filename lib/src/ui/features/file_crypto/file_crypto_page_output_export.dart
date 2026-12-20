@@ -48,7 +48,11 @@ mixin FileCryptoPageOutputExport<TConfig extends FileCryptoPageConfig>
     final exportBytes = snapshot.bytes == null
         ? null
         : Uint8List.fromList(snapshot.bytes!);
-    setState(() => fileCryptoExporting = true);
+    setState(() {
+      fileCryptoExporting = true;
+      fileCryptoError = null;
+      fileCryptoStatusMessage = null;
+    });
     var operationEpoch = initialOperationEpoch;
     try {
       final safeFileName = sanitizeCryptoFallbackFileName(snapshot.fileName);
@@ -211,6 +215,7 @@ mixin FileCryptoPageOutputExport<TConfig extends FileCryptoPageConfig>
       final displayedPath =
           outcome.byteSaveResult?.displayedName ??
           fileCryptoDisplayedSavePath(outcome.savedPath);
+      fileCryptoError = null;
       fileCryptoSavedPath = displayedPath;
       fileCryptoStatusMessage = cryptoToolText(
         context,

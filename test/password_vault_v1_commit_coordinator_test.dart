@@ -82,6 +82,29 @@ void _registerCommittedOutcomeTests(
   PasswordVaultV1CommitCoordinator coordinator,
   PasswordVaultV1ErrorMapper mapper,
 ) {
+  test('import counts keep both anchor and cleanup warnings', () async {
+    final result = await coordinator.commit<bool>(
+      commitFile: () async => _commit(0x23, cleanupFailed: true),
+      synchronizeAnchor: (_) async => false,
+      isAnchorSynchronized: (value) => value,
+    );
+    for (final invalid in [0, 1]) {
+      final status = PasswordVaultV1UserStatus(
+        messageKey: 'import',
+        kind: invalid == 0
+            ? PasswordVaultV1StatusKind.success
+            : PasswordVaultV1StatusKind.warning,
+        params: {'invalid': invalid, 'imported': 1},
+      ).withWarnings(mapper.fromCommit(result, successKey: 'save.success'));
+      expect(status.kind, PasswordVaultV1StatusKind.warning);
+      expect(status.warningKeys, [
+        'toolbox.crypto.password_vault.rollback_anchor_update_failed',
+        'toolbox.crypto.password_vault.recovery_sidecar_cleanup_warning',
+      ]);
+      expect(status.params?['invalid'], invalid);
+    }
+  });
+
   test('successful commit surfaces recovery cleanup as a warning', () async {
     final result = await coordinator.commit<bool>(
       commitFile: () async => _commit(0x22, cleanupFailed: true),

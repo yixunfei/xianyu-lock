@@ -42,7 +42,7 @@ mixin SteganographyPageOutputPersistence<
       }
       await _adoptFileOutputSave(
         saveResult: saveResult,
-        baseName: saved.baseName,
+        exportName: saved.exportName,
         result: result,
         saveLease: saveLease,
       );
@@ -77,17 +77,17 @@ mixin SteganographyPageOutputPersistence<
       steganographyError = null;
     });
     try {
-      final sourceName = steganographySourceName ?? 'media';
-      final baseName = path.basenameWithoutExtension(sourceName);
+      final exportName = SteganographyExportName(
+        steganographySourceName ?? 'media',
+        suffix: steganographyWorkspace == SteganographyWorkspace.file
+            ? '_file_stego'
+            : '_stego',
+      );
       final extension = embed.outputExtension;
-      final suffix = steganographyWorkspace == SteganographyWorkspace.file
-          ? 'file_stego'
-          : 'stego';
-      final fileName = '${baseName}_$suffix.$extension';
       final selected = await _pickFileBackedOutputPath(
         sourcePath: sourcePath,
         saveLease: saveLease,
-        fileName: fileName,
+        fileName: exportName.suggested(extension, fileBacked: true),
         extension: extension,
       );
       if (selected.outcome ==
@@ -100,8 +100,10 @@ mixin SteganographyPageOutputPersistence<
             selected.outcome == ToolboxPickerSavePathOutcome.fallbackRequired,
         sourcePath: sourcePath,
         fallbackSegments: <String>['cipher_vault', 'steganography'],
-        fallbackFileName:
-            '${baseName}_${DateTime.now().millisecondsSinceEpoch}.$extension',
+        fallbackFileName: exportName.timestampedFallback(
+          extension,
+          fileBacked: true,
+        ),
         maximumBytes: ToolboxSteganographyService.maxMediaFileCarrierBytes,
         cancellationCheckpoint: () {
           if (!steganographyOwnsStegoSaveLease(saveLease) ||
@@ -128,7 +130,7 @@ mixin SteganographyPageOutputPersistence<
           steganographyCanAdoptStegoSaveResult(saveLease)) {
         await steganographySaveFingerprintAfterCarrier(
           embed.fingerprint,
-          baseName: '${baseName}_$suffix',
+          exportName: exportName,
           saveLease: saveLease,
         );
       }
@@ -188,7 +190,7 @@ mixin SteganographyPageOutputPersistence<
     );
   }
 
-  Future<({ToolboxPickerSaveResult result, String baseName})>
+  Future<({ToolboxPickerSaveResult result, SteganographyExportName exportName})>
   _saveCurrentFileOutput(Uint8List bytes, {required int saveLease}) async {
     final encrypting = steganographyFileMode == SteganographyFileMode.encrypt;
     final sourceName = encrypting
@@ -196,26 +198,20 @@ mixin SteganographyPageOutputPersistence<
         : (steganographyFileRevealResult?.fileName ??
               steganographyFileName ??
               'revealed_file.bin');
-    final baseName = path.basenameWithoutExtension(sourceName);
+    final exportName = SteganographyExportName(
+      sourceName,
+      suffix: encrypting ? '_file_stego' : '_revealed',
+    );
     final extension = encrypting
         ? (steganographyFileEmbedResult?.outputExtension ??
-              ToolboxSteganographyService.cleanExtension(
+              SteganographyExportName.carrierExtension(
                 steganographySourceExtension,
-              ) ??
-              (steganographyMediaKind == ToolboxSteganographyMediaKind.image
-                  ? 'png'
-                  : steganographyMediaKind ==
-                        ToolboxSteganographyMediaKind.audio
-                  ? 'wav'
-                  : 'mp4'))
+                steganographyMediaKind,
+              ))
         : (ToolboxSteganographyService.cleanExtension(
                 path.extension(sourceName),
               ) ??
               'bin');
-    final fileName = encrypting
-        ? '${baseName}_file_stego.$extension'
-        : '${baseName}_revealed.$extension';
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
     final result = await steganographySaveStegoBytesPurposeBound(
       saveLease: saveLease,
       purpose: encrypting
@@ -225,18 +221,18 @@ mixin SteganographyPageOutputPersistence<
         context,
         'cipher_vault.ui.save_file_result.93309a5473ff',
       ),
-      fileName: fileName,
+      fileName: exportName.suggested(extension),
       extension: extension,
       bytes: bytes,
       fallbackSegments: <String>['cipher_vault', 'steganography'],
-      fallbackFileName: '${baseName}_$timestamp.$extension',
+      fallbackFileName: exportName.timestampedFallback(extension),
     );
-    return (result: result, baseName: baseName);
+    return (result: result, exportName: exportName);
   }
 
   Future<void> _adoptFileOutputSave({
     required ToolboxPickerSaveResult saveResult,
-    required String baseName,
+    required SteganographyExportName exportName,
     required Uint8List result,
     required int saveLease,
   }) async {
@@ -251,7 +247,7 @@ mixin SteganographyPageOutputPersistence<
       if (encrypting && embed != null && steganographyExportFingerprintFile) {
         await steganographySaveFingerprintAfterCarrier(
           embed.fingerprint,
-          baseName: '${baseName}_file_stego',
+          exportName: exportName,
           saveLease: saveLease,
         );
         return;
@@ -285,7 +281,7 @@ mixin SteganographyPageOutputPersistence<
     if (steganographyExportFingerprintFile && isCurrent()) {
       await steganographySaveFingerprintAfterCarrier(
         embed.fingerprint,
-        baseName: '${baseName}_file_stego',
+        exportName: exportName,
         saveLease: saveLease,
       );
     }
@@ -294,13 +290,13 @@ mixin SteganographyPageOutputPersistence<
   @override
   Future<void> steganographySaveFingerprintAfterCarrier(
     ToolboxSteganographyCarrierFingerprint fingerprint, {
-    required String baseName,
+    required SteganographyExportName exportName,
     required int saveLease,
   }) async {
     final key = await stegoFingerprintAfterCarrier(
       () async => (await steganographyWriteFingerprintFile(
         fingerprint,
-        baseName: baseName,
+        exportName: exportName,
         saveLease: saveLease,
       )).outcome,
     );
@@ -353,7 +349,9 @@ mixin SteganographyPageOutputPersistence<
     try {
       final saved = await steganographyWriteFingerprintFile(
         fingerprint,
-        baseName: steganographyFingerprintBaseName(),
+        exportName: SteganographyExportName(
+          steganographySourceName ?? steganographyFileName ?? 'stego_media',
+        ),
         saveLease: saveLease,
       );
       if (saved.outcome == ToolboxPickerSaveOutcome.cancelledBeforeCommit) {
@@ -395,10 +393,9 @@ mixin SteganographyPageOutputPersistence<
   @override
   Future<ToolboxPickerSaveResult> steganographyWriteFingerprintFile(
     ToolboxSteganographyCarrierFingerprint fingerprint, {
-    required String baseName,
+    required SteganographyExportName exportName,
     required int saveLease,
   }) async {
-    final fileName = '${baseName}_fingerprint.cvtfp';
     final bytes = fingerprint.toFileBytes();
     try {
       final result = await steganographySaveStegoBytesPurposeBound(
@@ -408,7 +405,7 @@ mixin SteganographyPageOutputPersistence<
           context,
           'toolbox.crypto.stego.fingerprint_export',
         ),
-        fileName: fileName,
+        fileName: exportName.fingerprint(),
         extension: 'cvtfp',
         bytes: bytes,
         fallbackSegments: <String>[
@@ -416,7 +413,7 @@ mixin SteganographyPageOutputPersistence<
           'steganography',
           'fingerprints',
         ],
-        fallbackFileName: fileName,
+        fallbackFileName: exportName.fingerprint(fallback: true),
       );
       if (result.outcome == ToolboxPickerSaveOutcome.indeterminate) {
         steganographyRecordSaveIndeterminate();

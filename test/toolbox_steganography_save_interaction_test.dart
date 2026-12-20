@@ -2,16 +2,30 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:cipher_vault_toolbox/src/features/steganography/domain/steganography_models.dart';
 import 'package:cipher_vault_toolbox/src/i18n/app_i18n_catalog.dart';
+import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_service.dart'
+    show ToolboxCryptoException;
+import 'package:cipher_vault_toolbox/src/ui/features/steganography/steganography_export_name.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/steganography/steganography_page_base.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/steganography/steganography_stage_options.dart';
+
 import 'package:cipher_vault_toolbox/src/ui/pages/toolbox_crypto_security_test_api.dart';
+import 'package:cipher_vault_toolbox/src/ui/shared/crypto_picker/crypto_save_support.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   setUp(_installTexts);
+  _shareSourceTests();
+  _exportNameTests();
+  _otherExportNameTests();
+  _exportWriteTests();
   tearDown(AppI18nCatalog.resetForTesting);
 
   _registerDesktopStegoSaveExposesBasenameAndWipesExportCopy();
@@ -351,6 +365,273 @@ void _installTexts() {
     'en': <String, String>{
       'cipher_vault.ui.saved.7b5e2b53bc': 'SAVED:{_savedPath}',
       'toolbox.crypto.common.export_indeterminate': 'EXPORT_INDETERMINATE',
+      'toolbox.crypto.public_share.file_unavailable': 'UNAVAILABLE',
     },
   });
+}
+
+void _exportWriteTests() {
+  for (final fileBacked in [false, true]) {
+    test(
+      'accepting the long default name commits the output (file=$fileBacked)',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'cvt-stego-name-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final name = SteganographyExportName(
+          '${'文' * 83}.png',
+          suffix: '_file_stego',
+        );
+        final suggested = name.suggested('png', fileBacked: fileBacked);
+        final target = File('${directory.path}/$suggested');
+        final fallback = name.timestampedFallback(
+          'png',
+          fileBacked: fileBacked,
+        );
+        final bytes = _bytes();
+        if (fileBacked) {
+          final source = await File('${directory.path}/source')
+              .writeAsBytes(bytes);
+          await persistCryptoFileAfterTypedSaveSelection(
+            pickedPath: target.path,
+            fallbackRequired: false,
+            sourcePath: source.path,
+            fallbackSegments: const [],
+            fallbackFileName: fallback,
+            maximumBytes: bytes.length,
+          );
+          expect(await source.readAsBytes(), orderedEquals(bytes));
+        } else {
+          await persistCryptoBytesAfterTypedSaveSelection(
+            pickedPath: target.path,
+            fallbackRequired: false,
+            bytes: bytes,
+            fallbackSegments: const [],
+            fallbackFileName: fallback,
+          );
+        }
+        expect(await target.readAsBytes(), orderedEquals(bytes));
+        expect(await directory.list().length, fileBacked ? 2 : 1);
+      },
+    );
+  }
+}
+
+void _otherExportNameTests() {
+  test('timestamp and compound suffixes survive each export budget', () {
+    final name = SteganographyExportName(
+      '${'文' * 83}.png',
+      suffix: '_file_stego',
+    );
+    expect(
+      name.suggested('png', fileBacked: true),
+      '${'文' * 80}_file_stego.png',
+    );
+    for (final fileBacked in [false, true]) {
+      final fallback = name.timestampedFallback('png', fileBacked: fileBacked);
+      expect(fallback, matches(RegExp(r'^文+_\d{13}\.png$')));
+      expect(
+        utf8.encode(fallback).length,
+        lessThanOrEqualTo(fileBacked ? 255 : 180),
+      );
+    }
+    for (final fallback in [false, true]) {
+      final sidecar = name.fingerprint(fallback: fallback);
+      expect(sidecar, endsWith('_file_stego_fingerprint.cvtfp'));
+      expect(
+        utf8.encode(sidecar).length,
+        lessThanOrEqualTo(fallback ? 180 : 214),
+      );
+    }
+    final copy = SteganographyExportName(
+      '${'😀' * 62}.png',
+      suffix: '_carrier_copy',
+    );
+    expect(
+      copy.timestampedFallback('png', includePurpose: true),
+      matches(RegExp(r'^😀+_carrier_copy_\d{13}\.png$', unicode: true)),
+    );
+    expect(
+      () => SteganographyExportName('invalid/name.png'),
+      throwsA(isA<ToolboxCryptoException>()),
+    );
+  });
+
+  testWidgets('text carrier and independent fingerprint reach the picker', (
+    tester,
+  ) async {
+    final picked = <String>[];
+    final page = buildSteganographyToolPageForTesting(
+      initialKeyFileBytes: _bytes(),
+      savePicker:
+          ({
+            required dialogTitle,
+            required fileName,
+            required extension,
+            required bytes,
+          }) async {
+            picked.add(fileName);
+            return null;
+          },
+    );
+    await tester.pumpWidget(MaterialApp(home: page));
+    await tester.pumpAndSettle();
+    final state = tester.state<SteganographyPageStateBase>(find.byWidget(page));
+    final fingerprint = _fileEmbed('result.png').fingerprint;
+    final bytes = _bytes();
+    state.steganographySourceName = '${'文' * 83}.png';
+    state.steganographyOutputBytes = bytes;
+    state.steganographyEmbedResult = ToolboxSteganographyEmbedResult(
+      bytes: bytes,
+      outputExtension: 'png',
+      payloadBytes: 1,
+      sourceBytes: 1,
+      outputBytes: bytes.length,
+      carrierDetail: 'test',
+      fingerprint: fingerprint,
+    );
+    final carrier = state.steganographySaveOutput();
+    await tester.pumpAndSettle();
+    await carrier;
+    final sidecar = state.steganographySaveFingerprintFile(fingerprint);
+    await tester.pumpAndSettle();
+    await sidecar;
+    expect(picked, [endsWith('_stego.png'), endsWith('_fingerprint.cvtfp')]);
+    expect(state.steganographyError, isNull);
+  });
+}
+
+void _exportNameTests() {
+  for (final backedByFile in [false, true]) {
+    testWidgets('long stego names reach the picker (file=$backedByFile)', (
+      tester,
+    ) async {
+      final picked = <String>[];
+      final page = buildSteganographyToolPageForTesting(
+        initialKeyFileBytes: _bytes(),
+        savePicker:
+            ({
+              required dialogTitle,
+              required fileName,
+              required extension,
+              required bytes,
+            }) async {
+              picked.add(fileName);
+              return null;
+            },
+      );
+      await tester.pumpWidget(MaterialApp(home: page));
+      await tester.pumpAndSettle();
+      final state = tester.state<SteganographyPageStateBase>(
+        find.byWidget(page),
+      );
+      state.steganographyWorkspace = SteganographyWorkspace.file;
+      if (backedByFile) {
+        state.steganographyFileOutputPath = 'result.png';
+        state.steganographyFilePathEmbedResult = _fileEmbed('result.png');
+      } else {
+        state.steganographyFileOutputBytes = _bytes();
+      }
+      for (final stem in ['文' * 70, '文' * 80, '文' * 83, '😀' * 62]) {
+        state.steganographySourceName = '$stem.png';
+        final calls = picked.length;
+        final save = state.steganographySaveFileOutput();
+        await tester.pumpAndSettle();
+        await save;
+        expect(picked, hasLength(calls + 1), reason: state.steganographyError);
+        expect(picked.last, endsWith('_file_stego.png'));
+        expect(picked.last, isNot(contains('\ufffd')));
+        expect(utf8.decode(utf8.encode(picked.last)), picked.last);
+        expect(
+          utf8.encode(picked.last).length,
+          lessThanOrEqualTo(backedByFile ? 255 : 214),
+        );
+        if (backedByFile && (stem.length == 70 || stem.length == 80)) {
+          expect(picked.last, '${stem}_file_stego.png');
+        }
+        expect(state.steganographyError, isNull);
+      }
+      state.steganographySourceName = '${'文' * 84}.png';
+      final rejected = state.steganographySaveFileOutput();
+      await tester.pumpAndSettle();
+      await rejected;
+      expect(picked, hasLength(4));
+      expect(state.steganographyError, isNotNull);
+      state.steganographyFileOutputPath = null;
+      state.steganographyFilePathEmbedResult = null;
+    });
+  }
+}
+
+ToolboxSteganographyFileEmbedResult _fileEmbed(String outputPath) =>
+    ToolboxSteganographyFileEmbedResult(
+      outputPath: outputPath,
+      outputExtension: 'png',
+      payloadBytes: 1,
+      sourceBytes: 1,
+      outputBytes: 1,
+      capacityBytes: 1,
+      carrierDetail: 'test',
+      fingerprint: ToolboxSteganographyCarrierFingerprint(
+        version: 1,
+        byteLength: 1,
+        sha256Hex: '0' * 64,
+      ),
+      embeddingChannel: ToolboxSteganographyEmbeddingChannel.capacity,
+    );
+
+void _shareSourceTests() {
+  for (final replaced in [false, true]) {
+    testWidgets(
+      'failed file metadata only reports against current output ($replaced)',
+      (tester) async {
+        final page = buildSteganographyToolPageForTesting(
+          initialKeyFileBytes: _bytes(),
+        );
+        await tester.pumpWidget(MaterialApp(home: page));
+        await tester.pumpAndSettle();
+        final state = tester.state<SteganographyPageStateBase>(
+          find.byWidget(page),
+        );
+        await tester.runAsync(() async {
+          final dir = await Directory.systemTemp.createTemp('stego-share-');
+          try {
+            final file = await File('${dir.path}/result.png').writeAsBytes([1]);
+            state.steganographyFileOutputPath = file.path;
+            state.steganographyFilePathEmbedResult = _fileEmbed(file.path);
+            final removed = _RemovedOnLength(file, () {
+              if (replaced) state.steganographyFileOutputPath = null;
+            });
+            await IOOverrides.runZoned(
+              () => state.steganographyUploadOutput(fileMode: true),
+              createFile: (_) => removed,
+            );
+            expect(removed.checked, isTrue);
+            expect(state.steganographyError, replaced ? isNull : 'UNAVAILABLE');
+          } finally {
+            state.steganographyFileOutputPath = null;
+            state.steganographyFilePathEmbedResult = null;
+            await dir.delete(recursive: true);
+          }
+        });
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+}
+
+final class _RemovedOnLength extends Fake implements File {
+  _RemovedOnLength(this.file, this.onRead);
+  final File file;
+  final VoidCallback onRead;
+  bool checked = false;
+  @override
+  Future<int> length() async {
+    checked = true;
+    await file.delete();
+    onRead();
+    return file.length();
+  }
 }

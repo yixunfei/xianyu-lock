@@ -123,6 +123,20 @@ void _registerAttemptLimiterClockAndSuccessTests() {
 }
 
 void _registerAttemptLimiterFailureRecoveryTests() {
+  test('a failed shared read can be retried on the same limiter', () async {
+    final store = _FailingAttemptStateStore()..failReads = true;
+    final limiter = AuthenticationAttemptLimiter(
+      namespace: 'test',
+      repository: store,
+    );
+    final first = limiter.ready;
+    expect(limiter.ready, same(first));
+    await expectLater(first, throwsStateError);
+    store.failReads = false;
+    expect(await limiter.remainingForKey('a'), isNull);
+    expect(store.reads, 2);
+  });
+
   test('failed persistence keeps a newly activated lock in memory', () async {
     final repository = _FailingAttemptStateStore()..failWrites = true;
     final limiter = AuthenticationAttemptLimiter(
@@ -204,9 +218,14 @@ final class _FailingAttemptStateStore
   Map<String, Object?> records = <String, Object?>{};
   bool failWrites = false;
 
+  bool failReads = false;
+  int reads = 0;
   @override
-  Future<Map<String, Object?>> readNamespace(String namespace) async =>
-      Map<String, Object?>.from(records);
+  Future<Map<String, Object?>> readNamespace(String namespace) async {
+    reads++;
+    if (failReads) throw StateError('read failed');
+    return Map<String, Object?>.from(records);
+  }
 
   @override
   Future<void> writeNamespace(

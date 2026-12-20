@@ -326,6 +326,7 @@ final class BlindMailboxHttpAdapter
           : SecureCapabilityState.unverified,
       reasonCode: admitted ? 'deployment_verified' : 'endpoint_unverified',
       maxBytes: admitted ? capabilityConfig.bucketBytes : 0,
+      requiresExactBytes: true,
     );
   }
 

@@ -551,43 +551,35 @@ fn credential_from_import_bytes(bytes: &[u8]) -> NativeResult<u64> {
 }
 
 fn is_duplicate_import(records: &[format::Record], username: &str, url: &str) -> bool {
-    let normalized_username = username.trim();
-    let normalized_url = normalize_import_url(url);
-    if normalized_username.is_empty() && normalized_url.is_empty() {
+    let username = username.trim();
+    if url.trim().is_empty() {
+        // A username alone is not sufficient evidence to skip a row.
         return false;
     }
+    let (origin, resource) = import_url_parts(url);
     records.iter().any(|record| {
-        record
-            .username
-            .trim()
-            .eq_ignore_ascii_case(normalized_username)
-            && normalize_import_url(&record.url) == normalized_url
+        let (other_origin, other_resource) = import_url_parts(&record.url);
+        record.username.trim().eq_ignore_ascii_case(username)
+            && origin.eq_ignore_ascii_case(other_origin)
+            && resource == other_resource
     })
 }
 
-fn normalize_import_url(value: &str) -> String {
-    let trimmed = value.trim();
-    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-    let without_query = without_fragment
-        .split('?')
-        .next()
-        .unwrap_or(without_fragment);
-    let bytes = without_query.as_bytes();
-    let scheme_length = if bytes
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
-    {
-        8
-    } else if bytes
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
-    {
-        7
-    } else {
-        0
+// Fold only a known HTTP(S) scheme and host. Treat ambiguous URLs, credentials
+// and all resource components as opaque, including queries and fragments.
+fn import_url_parts(value: &str) -> (&str, &str) {
+    let value = value.trim();
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return ("", value);
     };
-    let without_scheme = &without_query[scheme_length..];
-    without_scheme.trim_end_matches('/').to_ascii_lowercase()
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return ("", value);
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if end == 0 || rest[..end].contains('@') {
+        return ("", value);
+    }
+    value.split_at(scheme.len() + 3 + end)
 }
 
 pub(crate) fn serialize(handle: u64) -> NativeResult<Vec<u8>> {

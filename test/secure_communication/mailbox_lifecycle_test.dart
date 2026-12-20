@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,38 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastru
 import 'mailbox_lifecycle_support.dart';
 
 void main() {
+  test(
+    'mailbox size mismatch never reserves an operation or starts PUT',
+    () async {
+      final client = LifecycleMailboxClient((_) async => mailboxResponse(201));
+      final adapter = await admittedMailbox(client);
+      addTearDown(adapter.close);
+      final registry = SecureTransportRegistry([adapter]);
+      var reserved = 0;
+      var started = 0;
+      Future<TransportDispatchReceipt> send(int length) => registry.sendExact(
+        capsule: OpaqueDeliveryCapsule(Uint8List(length)),
+        selection: mailboxSelection,
+        totalTimeout: const Duration(seconds: 2),
+        idleTimeout: const Duration(seconds: 1),
+        beforeOperationStarted: (_) async {
+          reserved++;
+        },
+        onOperationStarted: (_) {
+          started++;
+        },
+      );
+      for (final size in [3, 5]) {
+        await expectLater(
+          send(size),
+          throwsA(isA<SecureTransportLengthMismatch>()),
+        );
+        expect((reserved, started, client.calls), (0, 0, 0));
+      }
+      expect((await send(4)).accepted, isTrue);
+      expect((reserved, started, client.calls), (1, 1, 1));
+    },
+  );
   _registerCancellationTests();
   _registerCleanupTests();
   _registerBudgetTests();

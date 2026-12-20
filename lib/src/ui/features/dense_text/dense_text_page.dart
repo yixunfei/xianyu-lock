@@ -290,8 +290,8 @@ class _DenseTextPageState extends State<DenseTextPage>
         allowedExtensions: const ['txt'],
       );
       if (file == null || !_current(generation)) return;
-      var value = utf8.decode(file.bytes);
-      if (value.startsWith('\ufeff')) value = value.substring(1);
+      // The decoder already consumes one optional TXT encoding signature.
+      final value = utf8.decode(file.bytes);
       (cover ? _cover : _input).text = value;
       _changed();
     } on FormatException {

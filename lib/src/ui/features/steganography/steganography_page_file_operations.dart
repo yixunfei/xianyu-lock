@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
+
+import '../../../core/encoding/plaintext_utf8.dart';
 
 import 'steganography_page_base.dart';
 import 'steganography_page_dependencies.dart';
@@ -684,7 +685,7 @@ mixin SteganographyPageFileRevealOperations<
       case ToolboxSteganographyPayloadKind.text:
         late final String text;
         try {
-          text = utf8.decode(completed.bytes);
+          text = decodePlaintextUtf8(completed.bytes);
         } on FormatException {
           throw const ToolboxSteganographyException(
             'Payload text is not valid UTF-8.',

@@ -124,6 +124,13 @@ abstract interface class BlindMailboxPort {
   });
 }
 
+/// A local object-size mismatch, before reserving a transport operation.
+final class SecureTransportLengthMismatch implements Exception {
+  const SecureTransportLengthMismatch(this.kind);
+
+  final SecureTransportKind kind;
+}
+
 final class SecureTransportCancelledException implements Exception {
   const SecureTransportCancelledException();
 }

@@ -2,6 +2,9 @@
 library;
 
 import 'dart:async';
+
+import 'package:cipher_vault_toolbox/src/ui/features/image_capacity/image_capacity_page_base.dart';
+
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -38,6 +41,7 @@ void main() {
 
   tearDown(AppI18nCatalog.resetForTesting);
 
+  _dimensionTests();
   _registerReservesTheExactPreflightPeakOnOneNonKDFCPULane();
 
   _registerPermanentBudgetRejectionConstructsNoAdmittedRequest();
@@ -1022,4 +1026,58 @@ void _expectControllerIdle(ToolboxSecurityWorkAdmissionController controller) {
   expect(controller.memoryHardBytesInUse, 0);
   expect(controller.memoryHardLanesInUse, 0);
   expect(controller.cpuSlotsInUse, 0);
+}
+
+void _dimensionTests() {
+  for (final (width, height) in [
+    (5000, 100),
+    (100, 5000),
+    (4096, 100),
+    (1800, 1600),
+  ]) {
+    testWidgets(
+      'size defaults stay within output budget for $width x $height',
+      (tester) async {
+        final page = buildImageCapacityToolPageForTesting(
+          initialSource: ImageUpscaleOwnedSourceForTesting(
+            width: width,
+            height: height,
+            bytes: Uint8List.fromList([1]),
+          ),
+        );
+        await _pumpPage(tester, page);
+        final state = tester.state<ImageCapacityPageStateBase>(
+          find.byWidget(page),
+        );
+        final settings = state.imageCapacityCaptureSettings();
+        expect(
+          settings.targetWidth * settings.targetHeight,
+          lessThanOrEqualTo(ToolboxImageUpscaleService.maxOutputPixels),
+        );
+        if (width >= 4096) expect(settings.targetWidth, 8192);
+        if (height >= 4096) expect(settings.targetHeight, 8192);
+      },
+    );
+  }
+  testWidgets('small custom scale changes affect the estimate and request', (
+    tester,
+  ) async {
+    final page = buildImageCapacityToolPageForTesting(
+      initialSource: ImageUpscaleOwnedSourceForTesting(
+        width: 1000,
+        height: 100,
+        bytes: Uint8List.fromList([1]),
+      ),
+    );
+    await _pumpPage(tester, page);
+    final field = find.byKey(
+      const ValueKey('crypto_image_capacity_custom_scale_field'),
+    );
+    await tester.ensureVisible(field);
+    await tester.enterText(field, '2.0009');
+    await tester.pump();
+    final state = tester.state<ImageCapacityPageStateBase>(find.byWidget(page));
+    expect(state.imageCapacityCaptureSettings().scale, 2.0009);
+    expect(state.imageCapacityExpectedSize().width, 2001);
+  });
 }
