@@ -23,7 +23,7 @@ allow = [
 confidence-threshold = 0.93
 # Applies only to this source bundle. The application links the OpenSSL provider.
 [[licenses.exceptions]]
-crate = "sqlcipher-src@=420.0.0"
+crate = "sqlcipher-src@420.0.0"
 allow = ["blessing", "WTFPL"]
 
 [licenses.private]
