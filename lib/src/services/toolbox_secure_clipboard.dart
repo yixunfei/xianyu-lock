@@ -10,6 +10,8 @@ import 'secure_clipboard/secure_clipboard_resource_policy.dart';
 
 export 'secure_clipboard/secure_clipboard_models.dart';
 
+const _fallbackProof = SecureClipboardFallbackProof();
+
 final class ToolboxSecureClipboardClient {
   ToolboxSecureClipboardClient({
     MethodChannel? channel,
@@ -34,8 +36,6 @@ final class ToolboxSecureClipboardClient {
 
   static const SecureClipboardProtocolCodec _protocol =
       SecureClipboardProtocolCodec();
-  static const SecureClipboardFallbackProof _fallbackProof =
-      SecureClipboardFallbackProof();
 
   final MethodChannel _channel;
   final ToolboxClipboardOrdinaryWriter _ordinaryWriter;
@@ -47,9 +47,19 @@ final class ToolboxSecureClipboardClient {
   Timer? _clearTimer;
   int _generation = 0;
   int _writeGeneration = 0;
+  int _writesInFlight = 0;
+  Completer<void>? _writesSettled;
   ToolboxClipboardOwnership? _currentOwnership;
   SecureClipboardFallbackRecord? _fallbackRecord;
   bool _disposed = false;
+  Future<void>? _pendingClear;
+  final _cleanupUnconfirmed = ValueNotifier(false);
+
+  ValueListenable<bool> get cleanupUnconfirmed => _cleanupUnconfirmed;
+
+  void acknowledgeCleanupWarning() {
+    if (!_disposed) _cleanupUnconfirmed.value = false;
+  }
 
   Future<ToolboxSecureClipboardCapabilities> probeCapabilities() async {
     if (_disposed) {
@@ -96,7 +106,7 @@ final class ToolboxSecureClipboardClient {
       requestId: requestId,
       ttl: ttl,
       writeGeneration: writeGeneration,
-    );
+    ).whenComplete(_finishWrite);
   }
 
   Future<ToolboxClipboardWriteResult> writeOrdinaryOwned({
@@ -126,11 +136,10 @@ final class ToolboxSecureClipboardClient {
         requestId: requestId,
         ttl: ttl,
         writeGeneration: writeGeneration,
-      );
+      ).whenComplete(_finishWrite);
     }
 
     // Explicit ordinary writes are never reachable from the sensitive path.
-    final writeGeneration = _beginWrite();
     final ownershipId = createRequestId();
     final macKey = _fallbackProof.randomBytes(32);
     late final String expectedMac;
@@ -138,7 +147,6 @@ final class ToolboxSecureClipboardClient {
       expectedMac = _fallbackProof.clipboardMac(text, macKey);
     } on Object {
       _fallbackProof.wipeBytes(macKey);
-      _invalidateWrite(writeGeneration);
       return const ToolboxClipboardWriteResult.knownNotWritten();
     }
     final fallbackRecord = SecureClipboardFallbackRecord(
@@ -149,7 +157,7 @@ final class ToolboxSecureClipboardClient {
     return _invokeOrdinaryWrite(
       text: text,
       ttl: ttl,
-      writeGeneration: writeGeneration,
+      writeGeneration: _beginWrite(),
       fallbackRecord: fallbackRecord,
     );
   }
@@ -174,23 +182,11 @@ final class ToolboxSecureClipboardClient {
       _fallbackProof.wipeRecord(fallbackRecord);
       return;
     }
-    try {
-      final currentText = await Future<String?>.sync(_ordinaryReader)
-          .timeout(_clearTimeout);
-      if (currentText != null &&
-          clearGeneration == _generation &&
-          _fallbackProof.constantTimeEquals(
-            _fallbackProof.clipboardMac(currentText, fallbackRecord.macKey),
-            fallbackRecord.expectedMac,
-          )) {
-        await Future<void>.sync(() => _ordinaryWriter(''))
-            .timeout(_clearTimeout);
-      }
-    } on Object {
-      // If ownership cannot be proven, preserve the current clipboard.
-    } finally {
-      _fallbackProof.wipeRecord(fallbackRecord);
-    }
+    // The caller can leave while the proof waits for overlapping writes.
+    await _quarantineFallbackRecord(
+      fallbackRecord,
+      clearGeneration: clearGeneration,
+    ).timeout(_methodTimeout + _clearTimeout, onTimeout: () {});
   }
 
   Future<void> dispose({bool clearCurrentOwned = false}) async {
@@ -205,6 +201,7 @@ final class ToolboxSecureClipboardClient {
       }
     }
     _disposed = true;
+    _cleanupUnconfirmed.dispose();
     _generation += 1;
     _clearTimer?.cancel();
     _clearTimer = null;
@@ -261,6 +258,18 @@ final class ToolboxSecureClipboardClient {
     required Duration ttl,
     required int writeGeneration,
   }) async {
+    final clearing = _pendingClear;
+    if (clearing != null) {
+      try {
+        await clearing.timeout(_clearTimeout);
+      } on Object {
+        // A pending clear must settle before any new platform write.
+      }
+      if (_pendingClear != null || !_isCurrentWrite(writeGeneration)) {
+        _invalidateWrite(writeGeneration);
+        return const ToolboxClipboardWriteResult.knownNotWritten();
+      }
+    }
     Object? raw;
     try {
       raw = await _channel
@@ -282,9 +291,7 @@ final class ToolboxSecureClipboardClient {
     );
     final ownership = parsed.ownership;
     if (ownership == null) {
-      if (!parsed.wasWritten) {
-        _invalidateWrite(writeGeneration);
-      }
+      _invalidateWrite(writeGeneration);
       return parsed;
     }
     if (!_isCurrentWrite(writeGeneration)) {
@@ -305,91 +312,81 @@ final class ToolboxSecureClipboardClient {
     required SecureClipboardFallbackRecord fallbackRecord,
   }) async {
     final completion = Completer<_OrdinaryWriteOutcome>();
-    final quarantineSettled = Completer<void>();
+    final receipt = Completer<void>();
+    var submitted = false;
     var timedOut = false;
-    var recordTransferred = false;
+    late final ToolboxClipboardOwnership ownership;
 
-    void startQuarantine({required bool wipeAfter}) {
-      unawaited(
-        _quarantineFallbackRecord(fallbackRecord).whenComplete(() {
-          if (wipeAfter && !recordTransferred) {
-            _fallbackProof.wipeRecord(fallbackRecord);
-          }
-          if (!quarantineSettled.isCompleted) {
-            quarantineSettled.complete();
-          }
-        }),
-      );
+    Future<void> write() async {
+      final clearing = _pendingClear;
+      if (clearing != null) {
+        try {
+          await clearing.timeout(_methodTimeout);
+        } on Object {
+          /* Check ownership below. */
+        }
+        if (_pendingClear != null || !_isCurrentWrite(writeGeneration)) {
+          throw StateError('Clipboard cleanup is pending.');
+        }
+      }
+      submitted = true;
+      await _ordinaryWriter(text);
     }
 
-    Future<void>.sync(() => _ordinaryWriter(text)).then(
+    write().then(
       (_) {
-        if (timedOut || !_isCurrentWrite(writeGeneration)) {
-          startQuarantine(wipeAfter: true);
-          if (!completion.isCompleted) {
-            completion.complete(_OrdinaryWriteOutcome.superseded);
-          }
+        receipt.complete();
+        if (timedOut) return;
+        if (!_isCurrentWrite(writeGeneration)) {
+          completion.complete(_OrdinaryWriteOutcome.superseded);
           return;
         }
-        final ownership = ToolboxClipboardOwnership.internal(
+        ownership = ToolboxClipboardOwnership.internal(
           id: fallbackRecord.ownershipId,
           native: false,
         );
-        recordTransferred = true;
         _adoptOwnership(ownership, ttl, fallbackRecord: fallbackRecord);
-        if (!completion.isCompleted) {
-          completion.complete(_OrdinaryWriteOutcome.written);
-        }
+        completion.complete(_OrdinaryWriteOutcome.written);
       },
       onError: (Object error, StackTrace stackTrace) {
+        receipt.complete();
+        if (timedOut) return;
         _invalidateWrite(writeGeneration);
-        startQuarantine(wipeAfter: true);
-        if (!completion.isCompleted) {
-          completion.complete(_OrdinaryWriteOutcome.failed);
-        }
+        completion.complete(_OrdinaryWriteOutcome.failed);
       },
     );
 
-    final outcome = await completion.future.timeout(
-      _methodTimeout,
-      onTimeout: () {
-        timedOut = true;
-        _invalidateWrite(writeGeneration);
-        startQuarantine(wipeAfter: false);
-        return _OrdinaryWriteOutcome.timedOut;
-      },
-    );
+    final _OrdinaryWriteOutcome outcome;
+    try {
+      outcome = await completion.future.timeout(
+        _methodTimeout,
+        onTimeout: () {
+          timedOut = true;
+          _invalidateWrite(writeGeneration);
+          return _OrdinaryWriteOutcome.timedOut;
+        },
+      );
+    } finally {
+      // Release cleanup waiters before waiting for this write's own cleanup.
+      _finishWrite();
+    }
     if (outcome == _OrdinaryWriteOutcome.written) {
       return ToolboxClipboardWriteResult(
         status: ToolboxClipboardWriteStatus.writtenOrdinary,
-        ownership: _currentOwnership,
+        ownership: ownership,
         cleanupScheduled: true,
       );
     }
-    await quarantineSettled.future.timeout(
-      _cancellationBarrier,
-      onTimeout: () {},
-    );
-    return const ToolboxClipboardWriteResult.indeterminate();
-  }
-
-  Future<void> _quarantineFallbackRecord(
-    SecureClipboardFallbackRecord record,
-  ) async {
-    try {
-      final currentText = await Future<String?>.sync(_ordinaryReader)
-          .timeout(_clearTimeout);
-      if (currentText == null ||
-          !_fallbackProof.constantTimeEquals(
-            _fallbackProof.clipboardMac(currentText, record.macKey),
-            record.expectedMac,
-          )) {
-        return;
-      }
-      await Future<void>.sync(() => _ordinaryWriter('')).timeout(_clearTimeout);
-    } on Object {
-      // Preserve non-matching content; a late completion quarantines again.
+    if (!submitted) {
+      // Matching text cannot belong to a write that never left the queue.
+      _fallbackProof.wipeRecord(fallbackRecord);
+      return const ToolboxClipboardWriteResult.knownNotWritten();
     }
+    await _quarantineFallbackRecord(
+      fallbackRecord,
+      lateWrite: timedOut ? receipt.future : null,
+    ).timeout(_cancellationBarrier, onTimeout: () {});
+    return const ToolboxClipboardWriteResult.indeterminate();
   }
 
   Future<void> _requestNativeClear(ToolboxClipboardOwnership ownership) async {
@@ -408,8 +405,16 @@ final class ToolboxSecureClipboardClient {
   }
 
   int _beginWrite() {
+    _writesInFlight++;
+    _writesSettled ??= Completer<void>();
     _writeGeneration += 1;
     return _writeGeneration;
+  }
+
+  void _finishWrite() {
+    if (--_writesInFlight != 0) return;
+    _writesSettled!.complete();
+    _writesSettled = null;
   }
 
   bool _isCurrentWrite(int generation) {
@@ -453,6 +458,97 @@ final class ToolboxSecureClipboardClient {
 
   static Future<String?> _readOrdinaryClipboard() async {
     return (await Clipboard.getData('text/plain'))?.text;
+  }
+}
+
+extension _OrdinaryClipboardCleanup on ToolboxSecureClipboardClient {
+  Future<void> _clearOrdinary() {
+    // Invalidate outstanding reads, including another cleanup of the same text.
+    _writeGeneration++;
+    final clear = Future<void>.sync(() => _ordinaryWriter(''));
+    _pendingClear = clear;
+    return clear
+        .whenComplete(() {
+          if (identical(_pendingClear, clear)) _pendingClear = null;
+        })
+        .timeout(_clearTimeout);
+  }
+
+  Future<void> _quarantineFallbackRecord(
+    SecureClipboardFallbackRecord record, {
+    int? clearGeneration,
+    Future<void>? lateWrite,
+  }) {
+    var active = true;
+    bool current() =>
+        active && (clearGeneration == null || clearGeneration == _generation);
+
+    void warn() {
+      if (!_disposed && current()) _cleanupUnconfirmed.value = true;
+    }
+
+    bool matches(String text, SecureClipboardFallbackRecord proof) =>
+        _fallbackProof.constantTimeEquals(
+          _fallbackProof.clipboardMac(text, proof.macKey),
+          proof.expectedMac,
+        );
+
+    Future<void> verify() async {
+      try {
+        while (current()) {
+          final writing = _writesSettled;
+          if (writing != null) {
+            await writing.future;
+            continue;
+          }
+          final clearing = _pendingClear;
+          if (clearing != null) {
+            // A clear may have taken effect before its receipt. Read afresh
+            // after the receipt even when the platform reported an error.
+            try {
+              await clearing;
+            } on Object {
+              // The outstanding clear handles its own error.
+            }
+            continue;
+          }
+          final writes = _writeGeneration;
+          final generation = _generation;
+          final text = await Future<String?>.sync(_ordinaryReader)
+              .timeout(_clearTimeout);
+          if (!current()) return;
+          if (writes != _writeGeneration || generation != _generation) continue;
+          if (text == null) return;
+          // Preserve a newer owner even when it rewrote the same text.
+          final owner = _fallbackRecord;
+          if (_currentOwnership != null &&
+              (owner == null || matches(text, owner))) {
+            return;
+          }
+          if (matches(text, record)) await _clearOrdinary();
+          return;
+        }
+      } on Object {
+        warn();
+      }
+    }
+
+    // Cover two overlapping write/clear cycles without extending the
+    // retention deadline for every new attempt. One task owns the proof
+    // across the timeout check and the check after a late platform receipt.
+    final first = verify();
+    final checks = lateWrite == null
+        ? first
+        : Future.wait([first, lateWrite]).then((_) => verify());
+    final done = checks
+        .timeout((_methodTimeout + _clearTimeout) * 2, onTimeout: warn)
+        .whenComplete(() {
+          active = false;
+          _fallbackProof.wipeRecord(record);
+        });
+    if (lateWrite == null) return done;
+    unawaited(done);
+    return first;
   }
 }
 

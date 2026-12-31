@@ -3,7 +3,8 @@
 /// This file deliberately contains no Flutter, filesystem, platform-channel or
 /// native-crypto dependency. Infrastructure adapters may use these values when
 /// validating decoded records, but the domain remains independently testable.
-const String authenticatorExtendedV1RecordMarker = 'cvt.authenticator.extended.v1';
+const String authenticatorExtendedV1RecordMarker =
+    'cvt.authenticator.extended.v1';
 const String authenticatorExtendedV1FileName = 'accounts_extended_v1.cvtauth';
 
 const int authenticatorExtendedV1MaximumAccounts = 500;

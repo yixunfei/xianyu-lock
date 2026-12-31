@@ -1,3 +1,4 @@
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 
 import '../../application/public_space_connector.dart';
@@ -73,9 +74,15 @@ final class ToolboxPublicSpaceFilebinConnector
       payload.fileName,
     );
     final endpoint = Uri.https('filebin.net', '/$bin/$remoteName');
+    final digest = _UploadDigest();
     final body = await ToolboxPublicShareHttpSupport.sendRaw(
       endpoint: endpoint,
-      payload: payload,
+      payload: ToolboxPublicSharePayload.stream(
+        fileName: payload.fileName,
+        mediaType: payload.mediaType,
+        sizeBytes: payload.sizeBytes,
+        stream: () => digest.track(payload.openStream()),
+      ),
       client: client,
       cancellationToken: cancellationToken,
       headers: const <String, String>{'Accept': 'application/json'},
@@ -99,6 +106,7 @@ final class ToolboxPublicSpaceFilebinConnector
       expectedBin: bin,
       expectedName: remoteName,
       expectedBytes: payload.sizeBytes,
+      expectedHash: digest.value,
     );
     final url = ToolboxPublicShareResponseParser.publicUrl(
       endpoint,
@@ -121,6 +129,7 @@ final class ToolboxPublicSpaceFilebinConnector
     required String expectedBin,
     required String expectedName,
     required int expectedBytes,
+    required String? expectedHash,
   }) {
     final returnedBin = binMetadata['id']?.toString().trim();
     final returnedName = fileMetadata['filename']?.toString().trim();
@@ -136,7 +145,9 @@ final class ToolboxPublicSpaceFilebinConnector
         returnedBytes != expectedBytes ||
         !_sha256Pattern.hasMatch(sha256) ||
         expiryInstant == null ||
-        !expiryInstant.isUtc) {
+        !expiryInstant.isUtc ||
+        !expiryInstant.isAfter(DateTime.now()) ||
+        sha256 != expectedHash) {
       throw const ToolboxPublicShareException(
         'Filebin returned mismatched uploaded-file metadata.',
         kind: ToolboxPublicShareFailureKind.invalidResponse,
@@ -144,4 +155,25 @@ final class ToolboxPublicSpaceFilebinConnector
     }
     return (sha256: sha256, expiry: expiry);
   }
+}
+
+final class _UploadDigest implements Sink<crypto.Digest> {
+  String? value;
+
+  Stream<List<int>> track(Stream<List<int>> source) async* {
+    final input = crypto.sha256.startChunkedConversion(this);
+    try {
+      await for (final chunk in source) {
+        input.add(chunk);
+        yield chunk;
+      }
+    } finally {
+      input.close();
+    }
+  }
+
+  @override
+  void add(crypto.Digest digest) => value = digest.toString();
+  @override
+  void close() {}
 }

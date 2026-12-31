@@ -4,13 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../hook/windows_android_rust_environment.dart';
 
 void main() {
-  const llvmBin = r'fixture\sdk\ndk\toolchains\llvm\prebuilt\windows-x86_64\bin';
+  const llvmBin =
+      r'fixture\sdk\ndk\toolchains\llvm\prebuilt\windows-x86_64\bin';
   const makeBin = r'fixture\sdk\ndk\prebuilt\windows-x86_64\bin';
   const shellBin = r'fixture\Program Files\Git\usr\bin';
   const inheritedPath = r'fixture\Windows\System32';
 
   test('uses Makefile-safe tool names for every shipped Android ABI', () {
-    const cases = <Architecture, String>{
+    final cases = <Architecture, String>{
       Architecture.arm64: 'aarch64_linux_android',
       Architecture.arm: 'armv7_linux_androideabi',
       Architecture.x64: 'x86_64_linux_android',
@@ -50,7 +51,10 @@ void main() {
 
   test('finds Git shell outside PATH, including paths with spaces', () {
     const gitCmd = r'fixture\Program Files\Git\cmd';
-    final files = {r'fixture\Program Files\Git\cmd\git.exe', '$shellBin\\sh.exe'};
+    final files = {
+      r'fixture\Program Files\Git\cmd\git.exe',
+      '$shellBin\\sh.exe',
+    };
     expect(
       findWindowsUnixShellDirectory(
         '$inheritedPath;"$gitCmd"',

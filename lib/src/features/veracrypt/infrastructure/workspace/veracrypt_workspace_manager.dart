@@ -385,6 +385,36 @@ final class ToolboxVeraCryptWorkspaceManager {
     }
   }
 
+  /// Null means the stage was removed. Otherwise the caller must keep the
+  /// returned workspace bound so the user can retry with the newer edits.
+  Future<ToolboxVeraCryptWorkspaceManifest?> cleanupAfterCommit(
+    ToolboxVeraCryptWorkspaceCommitResult result,
+  ) async {
+    final expected = result.manifest;
+    if (!result.canAttemptCleanup) return expected;
+    final id = expected.workspaceId;
+    return _serializeWorkspaceMutation(id, () async {
+      final retained = await _store.deleteCommittedWorkspace(
+        expected,
+        nowMicros: _nowMicros,
+        revoke: () => _platform.revokeWorkspace(id),
+        verifyStage: (file) async {
+          try {
+            final stage = await _hashStableFile(file);
+            return stage.size == expected.baselineSize &&
+                stage.sha256 == expected.baselineSha256;
+          } on _WorkspaceConflict {
+            return false;
+          } on FileSystemException {
+            return false;
+          }
+        },
+      );
+      if (retained == null) _workspaceContainerBaselines.remove(id);
+      return retained;
+    });
+  }
+
   /// Deletes a workspace only when it is not a durable commit journal.
   Future<bool> abandonIfSafe(String workspaceId) {
     return _serializeWorkspaceMutation(workspaceId, () async {
@@ -419,6 +449,7 @@ final class ToolboxVeraCryptWorkspaceManager {
     _validateTimeToLive(timeToLive);
     return _serializeWorkspaceMutation(workspaceId, () async {
       final manifest = await _requireManifest(workspaceId);
+      if (manifest.hasPendingCommit && _isExpired(manifest)) return manifest;
       final now = _clock().toUtc();
       final updated = await _store.save(
         manifest.copyWith(
@@ -623,14 +654,6 @@ extension _WorkspacePolicyMethods on ToolboxVeraCryptWorkspaceManager {
         identity.modifiedMicrosUtc == manifest.containerModifiedMicrosUtc;
   }
 
-  bool _matchesBaseline(
-    _PreparedWorkspaceSnapshot snapshot,
-    ToolboxVeraCryptWorkspaceManifest manifest,
-  ) {
-    return snapshot.size == manifest.baselineSize &&
-        snapshot.sha256 == manifest.baselineSha256;
-  }
-
   ToolboxVeraCryptWorkspaceCommitResult _openFailure(
     ToolboxVeraCryptWorkspaceManifest manifest,
     ToolboxVeraCryptSessionStatus status,
@@ -658,10 +681,10 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
     final attempt = _WorkspaceCommitAttempt(
       manifest: await _requireManifest(workspaceId),
     );
-    attempt.commitMarkerWritten = attempt.manifest.hasPendingCommit;
-    if (_isExpired(attempt.manifest)) {
+    final expired = _isExpired(attempt.manifest);
+    if (expired && !attempt.manifest.hasPendingCommit) {
       return _commitResult(
-        ToolboxVeraCryptWorkspaceCommitStatus.conflict,
+        ToolboxVeraCryptWorkspaceCommitStatus.expired,
         attempt.manifest,
       );
     }
@@ -669,18 +692,16 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
       return _persistConflict(attempt.manifest);
     }
     try {
-      final snapshot = await _prepareCommitSnapshot(
-        attempt.manifest,
-        cancellationToken,
-      );
+      // Expired journals are verification-only and need no plaintext snapshot.
+      final snapshot = expired
+          ? null
+          : await _prepareCommitSnapshot(attempt.manifest, cancellationToken);
       attempt.snapshot = snapshot;
-      if (_matchesBaseline(snapshot, attempt.manifest) &&
+      if (snapshot != null &&
+          snapshot.size == attempt.manifest.baselineSize &&
+          snapshot.sha256 == attempt.manifest.baselineSha256 &&
           !attempt.manifest.hasPendingCommit) {
-        await _store.clearDirty(workspaceId);
-        return _commitResult(
-          ToolboxVeraCryptWorkspaceCommitStatus.unchanged,
-          attempt.manifest,
-        );
+        return await _store.confirmUnchanged(attempt.manifest, _nowMicros());
       }
       final identity = lease == null
           ? await _captureContainerIdentity(
@@ -739,8 +760,11 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
       }
       rethrow;
     } finally {
-      await attempt.session?.close();
-      await attempt.snapshot?.dispose();
+      try {
+        await attempt.session?.close();
+      } finally {
+        await attempt.snapshot?.dispose();
+      }
     }
   }
 
@@ -767,7 +791,13 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
     if (readiness.completedResult != null) {
       return readiness.completedResult!;
     }
-    final snapshot = attempt.snapshot!;
+    final snapshot = attempt.snapshot;
+    if (snapshot == null || _isExpired(attempt.manifest)) {
+      return _commitResult(
+        ToolboxVeraCryptWorkspaceCommitStatus.expired,
+        attempt.manifest,
+      );
+    }
     attempt.manifest = await _store.save(
       attempt.manifest.copyWith(
         updatedMicrosUtc: _nowMicros(),
@@ -836,10 +866,19 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
       manifest: attempt.manifest,
       currentEntry: currentEntry,
       volume: volume,
-      snapshot: attempt.snapshot!,
+      snapshot: attempt.snapshot,
       identity: identity,
       cancellationToken: cancellationToken,
     );
+    if (!reconciliation.alreadyCommitted &&
+        (attempt.snapshot == null || _isExpired(attempt.manifest))) {
+      return _WorkspaceCommitReadiness(
+        completedResult: _commitResult(
+          ToolboxVeraCryptWorkspaceCommitStatus.expired,
+          attempt.manifest,
+        ),
+      );
+    }
     attempt.manifest = reconciliation.manifest;
     if (reconciliation.alreadyCommitted) {
       return _WorkspaceCommitReadiness(
@@ -940,7 +979,7 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
     required ToolboxVeraCryptWorkspaceManifest manifest,
     required ToolboxVeraCryptFat32Entry currentEntry,
     required ToolboxVeraCryptFat32Volume volume,
-    required _PreparedWorkspaceSnapshot snapshot,
+    required _PreparedWorkspaceSnapshot? snapshot,
     required _ContainerIdentity identity,
     required ToolboxVeraCryptCancellationToken? cancellationToken,
   }) async {
@@ -980,12 +1019,22 @@ extension _WorkspaceCommitMethods on ToolboxVeraCryptWorkspaceManager {
   Future<_PendingCommitReconciliation> _acceptCommittedPendingState({
     required ToolboxVeraCryptWorkspaceManifest manifest,
     required ToolboxVeraCryptFat32Entry currentEntry,
-    required _PreparedWorkspaceSnapshot snapshot,
+    required _PreparedWorkspaceSnapshot? snapshot,
     required _ContainerIdentity identity,
   }) async {
+    final stage = snapshot == null
+        ? await _hashStableFile(await _store.stageFile(manifest))
+        : null;
     final stageMatches =
-        snapshot.size == manifest.pendingSize &&
-        snapshot.sha256 == manifest.pendingSha256;
+        (snapshot?.size ?? stage!.size) == manifest.pendingSize &&
+        (snapshot?.sha256 ?? stage!.sha256) == manifest.pendingSha256;
+    if (!stageMatches && (snapshot == null || _isExpired(manifest))) {
+      return _PendingCommitReconciliation(
+        manifest: manifest,
+        alreadyCommitted: false,
+        stageMatches: false,
+      );
+    }
     final reconciled = await _store.save(
       manifest.copyWith(
         entryFirstCluster: currentEntry.firstCluster,
@@ -1132,57 +1181,70 @@ extension _WorkspaceFileMethods on ToolboxVeraCryptWorkspaceManager {
       );
     }
     final snapshot = await _store.createCommitSnapshot(manifest.workspaceId);
-    final source = await stage.open(mode: FileMode.read);
-    final target = await snapshot.open(mode: FileMode.append);
-    final digestSink = _WorkspaceDigestSink();
-    final digestInput = crypto.sha256.startChunkedConversion(digestSink);
-    var length = 0;
-    var digestClosed = false;
+    var adopted = false;
     try {
-      while (length < before.size) {
-        cancellationToken?.throwIfCancelled();
-        final chunk = await source.read(
-          math.min(
-            ToolboxVeraCryptWorkspaceManager.ioChunkBytes,
-            before.size - length,
-          ),
-        );
-        if (chunk.isEmpty) {
-          throw const FileSystemException(
-            'VeraCrypt workspace stage ended unexpectedly.',
+      RandomAccessFile? source;
+      RandomAccessFile? target;
+      final digestSink = _WorkspaceDigestSink();
+      final digestInput = crypto.sha256.startChunkedConversion(digestSink);
+      var length = 0;
+      var digestClosed = false;
+      try {
+        source = await stage.open(mode: FileMode.read);
+        target = await snapshot.open(mode: FileMode.append);
+        while (length < before.size) {
+          cancellationToken?.throwIfCancelled();
+          final chunk = await source.read(
+            math.min(
+              ToolboxVeraCryptWorkspaceManager.ioChunkBytes,
+              before.size - length,
+            ),
           );
+          if (chunk.isEmpty) {
+            throw const FileSystemException(
+              'VeraCrypt workspace stage ended unexpectedly.',
+            );
+          }
+          try {
+            digestInput.add(chunk);
+            await target.writeFrom(chunk);
+            length += chunk.length;
+          } finally {
+            wipeSensitiveListBestEffort(chunk);
+          }
         }
+        await target.flush();
+        digestInput.close();
+        digestClosed = true;
+      } finally {
         try {
-          digestInput.add(chunk);
-          await target.writeFrom(chunk);
-          length += chunk.length;
+          if (!digestClosed) digestInput.close();
         } finally {
-          wipeSensitiveListBestEffort(chunk);
+          try {
+            await source?.close();
+          } finally {
+            await target?.close();
+          }
         }
       }
-      await target.flush();
-      digestInput.close();
-      digestClosed = true;
+      final after = await _stableFileStat(stage);
+      if (!before.sameAs(after) ||
+          length != before.size ||
+          await snapshot.length() != length) {
+        throw const _WorkspaceConflict();
+      }
+      final result = _PreparedWorkspaceSnapshot(
+        file: snapshot,
+        size: length,
+        sha256: digestSink.digest.toString(),
+      );
+      adopted = true;
+      return result;
     } finally {
-      if (!digestClosed) digestInput.close();
-      await source.close();
-      await target.close();
-      if (length != before.size || !digestClosed) {
+      if (!adopted) {
         await ToolboxVeraCryptWorkspaceManager._deleteRegularFile(snapshot);
       }
     }
-    final after = await _stableFileStat(stage);
-    if (!before.sameAs(after) ||
-        length != before.size ||
-        await snapshot.length() != length) {
-      await ToolboxVeraCryptWorkspaceManager._deleteRegularFile(snapshot);
-      throw const _WorkspaceConflict();
-    }
-    return _PreparedWorkspaceSnapshot(
-      file: snapshot,
-      size: length,
-      sha256: digestSink.digest.toString(),
-    );
   }
 
   Future<_StableFileStat> _hashStableFile(File file) async {

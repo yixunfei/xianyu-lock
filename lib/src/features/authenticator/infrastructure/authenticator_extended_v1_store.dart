@@ -161,6 +161,7 @@ final class AuthenticatorExtendedV1Store {
         file: file,
         bytes: wrapped,
         expectedSource: expectedSource,
+        rotateVerifiedRecovery: true,
         candidateAuthenticator: (persisted) {
           if (!_constantTimeBytesEqual(persisted, wrapped)) {
             throw const FileSystemException(
@@ -219,7 +220,9 @@ final class AuthenticatorExtendedV1Store {
 
   void _requireSupportedPlatform() {
     if (kIsWeb) {
-      throw UnsupportedError('Extended Authenticator v1 is unavailable on Web.');
+      throw UnsupportedError(
+        'Extended Authenticator v1 is unavailable on Web.',
+      );
     }
   }
 }

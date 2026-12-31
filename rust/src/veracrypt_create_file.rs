@@ -9,6 +9,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[path = "veracrypt_create_file_platform.rs"]
 mod platform;
 
+#[cfg(windows)]
+#[path = "selected_file_windows.rs"]
+mod selected_file;
+
 struct Transaction {
     file: File,
     pending: PathBuf,
@@ -64,9 +68,14 @@ pub extern "C" fn cvt_publish_file_no_replace(
         if !file.metadata().map_err(io_error)?.is_file() {
             return Err(NativeError::InvalidParameter);
         }
-        platform::publish(&file, &pending, &target)?;
-        #[cfg(unix)]
-        platform::discard(&file, &pending);
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        platform::publish_named(&file, &pending, &target)?;
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        {
+            platform::publish(&file, &pending, &target)?;
+            #[cfg(unix)]
+            platform::discard(&file, &pending);
+        }
         Ok(())
     })
 }

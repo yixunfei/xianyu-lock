@@ -27,6 +27,22 @@ void main() {
       }
     });
 
+    test(
+      'opening a second session preserves an initializing empty lease',
+      () async {
+        const store = ToolboxCryptoTempSessionStore();
+        final first = await store.open(
+          fixture,
+          beforeLeaseOpenForTesting: (lease) async {
+            final second = await store.open(fixture);
+            await second.dispose();
+            expect(await lease.exists(), isTrue);
+          },
+        );
+        await first.dispose();
+      },
+    );
+
     _registerUsesOpaqueNamesAndDeletesOnlyOwnedFiles();
 
     _registerNeverFollowsAnOwnedPathSymlinkDuringCleanup();

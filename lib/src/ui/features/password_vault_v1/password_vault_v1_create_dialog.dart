@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../services/password_vault_v1/password_vault_v1_native.dart';
+import '../../../services/toolbox_password_vault_models.dart';
+import '../../../app/cipher_vault_settings_controller.dart';
 import '../../../services/toolbox_crypto_service.dart';
 import '../../shared/crypto_tool_widgets.dart';
 import '../../shared/managed_asymmetric_key_selector.dart';
@@ -14,23 +16,36 @@ Future<PasswordVaultV1CreateDraft?> showPasswordVaultV1CreateDialog(
   required bool biometricAvailable,
   ToolboxAsymmetricKeyRepository? managedKeyRepository,
   VoidCallback? onManageKeys,
-}) => showDialog<PasswordVaultV1CreateDraft>(
-  context: context,
-  barrierDismissible: false,
-  builder: (_) => _PasswordVaultV1CreateDialog(
-    biometricAvailable: biometricAvailable,
-    managedKeyRepository: managedKeyRepository,
-    onManageKeys: onManageKeys,
-  ),
-);
+}) {
+  final strength = CipherVaultSettingsScope.maybeOf(context)
+      ?.defaultPasswordVaultStrength;
+  return showDialog<PasswordVaultV1CreateDraft>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _PasswordVaultV1CreateDialog(
+      initialPreset: switch (strength) {
+        ToolboxPasswordVaultStrength.enhanced =>
+          PasswordVaultV1KdfPreset.strong,
+        ToolboxPasswordVaultStrength.extreme =>
+          PasswordVaultV1KdfPreset.extreme,
+        _ => PasswordVaultV1KdfPreset.standard,
+      },
+      biometricAvailable: biometricAvailable,
+      managedKeyRepository: managedKeyRepository,
+      onManageKeys: onManageKeys,
+    ),
+  );
+}
 
 class _PasswordVaultV1CreateDialog extends StatefulWidget {
   const _PasswordVaultV1CreateDialog({
     required this.biometricAvailable,
+    required this.initialPreset,
     required this.managedKeyRepository,
     required this.onManageKeys,
   });
 
+  final PasswordVaultV1KdfPreset initialPreset;
   final bool biometricAvailable;
   final ToolboxAsymmetricKeyRepository? managedKeyRepository;
   final VoidCallback? onManageKeys;
@@ -61,6 +76,13 @@ class _PasswordVaultV1CreateDialogState
         ToolboxCryptoCascadeCipher.twofish,
         ToolboxCryptoCascadeCipher.serpent,
       ];
+
+  @override
+  void initState() {
+    super.initState();
+    _kdfPreset = widget.initialPreset;
+    _applyPreset(_kdfPreset);
+  }
 
   @override
   void dispose() {

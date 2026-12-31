@@ -51,11 +51,13 @@ Future<FileCryptoAdoptedPublicSource> adoptFileCryptoPublicDownload({
     fileCryptoPublicSourceAdoptionTimeoutForBytes(download.sizeBytes),
   );
   try {
-    return await _adoptValidatedFileCryptoPublicDownload(
-      download: download,
-      cancellationToken: cancellationToken,
-      deadline: deadline,
-      afterChunkCopiedForTesting: afterChunkCopiedForTesting,
+    return await deadline.run(
+      () => _adoptValidatedFileCryptoPublicDownload(
+        download: download,
+        cancellationToken: cancellationToken,
+        deadline: deadline,
+        afterChunkCopiedForTesting: afterChunkCopiedForTesting,
+      ),
     );
   } on TimeoutException {
     throw const ToolboxPublicSpaceDownloadException(
@@ -74,20 +76,22 @@ Future<FileCryptoAdoptedPublicSource> _adoptValidatedFileCryptoPublicDownload({
   cancellationToken.throwIfCancelled();
   final source = File(download.path).absolute;
   final sourceType = await deadline.wait(
-    FileSystemEntity.type(source.path, followLinks: false),
+    () => FileSystemEntity.type(source.path, followLinks: false),
   );
   if (sourceType != FileSystemEntityType.file ||
-      await deadline.wait(source.length()) != download.sizeBytes) {
+      await deadline.wait(() => source.length()) != download.sizeBytes) {
     throw _storageFailure('The temporary download changed before adoption.');
   }
 
   final targetPath = await deadline.wait(
-    createFileCryptoTemporaryTarget(download.fileName),
+    () => createFileCryptoTemporaryTarget(download.fileName),
   );
   final target = File(targetPath).absolute;
   var adopted = false;
+  var created = false;
   try {
-    await deadline.wait(target.create(exclusive: true));
+    await deadline.wait(() => target.create(exclusive: true));
+    created = true;
     final outcome = await _copyAndHash(
       source: source,
       target: target,
@@ -109,7 +113,7 @@ Future<FileCryptoAdoptedPublicSource> _adoptValidatedFileCryptoPublicDownload({
       length: outcome.length,
     );
   } finally {
-    if (!adopted) {
+    if (created && !adopted) {
       await deleteFileCryptoTemporaryOutput(target.path);
     }
   }
@@ -141,30 +145,18 @@ Future<({int length, String sha256})> _copyAndHash({
   var digestClosed = false;
   var copied = 0;
   try {
-    input = await deadline.wait(source.open(mode: FileMode.read));
-    output = await deadline.wait(target.open(mode: FileMode.append));
+    input = await deadline.wait(() => source.open(mode: FileMode.read));
+    output = await deadline.wait(() => target.open(mode: FileMode.append));
     final inputHandle = input;
     final outputHandle = output;
     if (inputHandle == null || outputHandle == null) {
       throw _storageFailure('The adopted download streams could not open.');
     }
-    if (await deadline.wait(
-              FileSystemEntity.type(source.path, followLinks: false),
-            ) !=
-            FileSystemEntityType.file ||
-        await deadline.wait(
-              FileSystemEntity.type(target.path, followLinks: false),
-            ) !=
-            FileSystemEntityType.file ||
-        await deadline.wait(outputHandle.length()) != 0 ||
-        await deadline.wait(outputHandle.position()) != 0 ||
-        await deadline.wait(target.length()) != 0) {
-      throw _storageFailure('The adopted download target is invalid.');
-    }
+    await _validateOpenedTarget(source, target, outputHandle, deadline);
     while (copied < expectedBytes) {
       cancellationToken.throwIfCancelled();
       final chunk = await deadline.wait(
-        inputHandle.read(
+        () => inputHandle.read(
           math.min(fileCryptoPublicSourceChunkBytes, expectedBytes - copied),
         ),
       );
@@ -172,7 +164,7 @@ Future<({int length, String sha256})> _copyAndHash({
         if (chunk.isEmpty) {
           throw _storageFailure('The temporary download is incomplete.');
         }
-        await deadline.wait(outputHandle.writeFrom(chunk));
+        await deadline.wait(() => outputHandle.writeFrom(chunk));
         digestInput.add(chunk);
         copied += chunk.length;
         await afterChunkCopiedForTesting?.call(copied);
@@ -181,11 +173,11 @@ Future<({int length, String sha256})> _copyAndHash({
       }
     }
     cancellationToken.throwIfCancelled();
-    final trailing = await deadline.wait(inputHandle.read(1));
+    final trailing = await deadline.wait(() => inputHandle.read(1));
     try {
       if (trailing.isNotEmpty ||
-          await deadline.wait(inputHandle.length()) != expectedBytes ||
-          await deadline.wait(source.length()) != expectedBytes) {
+          await deadline.wait(() => inputHandle.length()) != expectedBytes ||
+          await deadline.wait(() => source.length()) != expectedBytes) {
         throw _storageFailure(
           'The temporary download changed during adoption.',
         );
@@ -193,19 +185,20 @@ Future<({int length, String sha256})> _copyAndHash({
     } finally {
       wipeCryptoBytes(trailing);
     }
-    await deadline.wait(outputHandle.flush());
+    await deadline.wait(() => outputHandle.flush());
     if (await deadline.wait(
-              FileSystemEntity.type(source.path, followLinks: false),
+              () => FileSystemEntity.type(source.path, followLinks: false),
             ) !=
             FileSystemEntityType.file ||
         await deadline.wait(
-              FileSystemEntity.type(target.path, followLinks: false),
+              () => FileSystemEntity.type(target.path, followLinks: false),
             ) !=
             FileSystemEntityType.file ||
-        await deadline.wait(inputHandle.length()) != expectedBytes ||
-        await deadline.wait(outputHandle.length()) != expectedBytes) {
+        await deadline.wait(() => inputHandle.length()) != expectedBytes ||
+        await deadline.wait(() => outputHandle.length()) != expectedBytes) {
       throw _storageFailure('The adopted download is incomplete.');
     }
+    deadline.check();
     digestInput.close();
     digestClosed = true;
     final digest = digestSink.value;
@@ -221,8 +214,11 @@ Future<({int length, String sha256})> _copyAndHash({
         // Preserve the primary cancellation, storage, or integrity failure.
       }
     }
-    await input?.close();
-    await output?.close();
+    try {
+      await input?.close();
+    } finally {
+      await output?.close();
+    }
   }
 }
 
@@ -233,15 +229,40 @@ final class _FileCryptoPublicSourceDeadline {
   final Duration totalTimeout;
   final Stopwatch _stopwatch;
 
-  Future<T> wait<T>(Future<T> operation) {
-    final remaining = totalTimeout - _stopwatch.elapsed;
-    if (remaining <= Duration.zero) {
-      return Future<T>.error(TimeoutException('Adoption deadline elapsed.'));
+  Timer? _timer;
+  final _expired = Completer<Never>();
+
+  // Time out the caller, never the resource owner. The owner awaits the
+  // actual I/O result so its finally blocks close even late handles, and
+  // write buffers stay intact until the OS has consumed them.
+  Future<T> run<T>(Future<T> Function() body) async {
+    try {
+      return await Future.any<T>([body(), _expired.future]);
+    } finally {
+      _timer?.cancel();
     }
+  }
+
+  void check() {
+    if (_expired.isCompleted || _stopwatch.elapsed >= totalTimeout) {
+      throw TimeoutException('Adoption deadline elapsed.');
+    }
+  }
+
+  Future<T> wait<T>(Future<T> Function() start) {
+    check();
+    final remaining = totalTimeout - _stopwatch.elapsed;
     final timeout = remaining < fileCryptoPublicSourceIdleTimeout
         ? remaining
         : fileCryptoPublicSourceIdleTimeout;
-    return operation.timeout(timeout);
+    _timer?.cancel();
+    _timer = Timer(
+      timeout,
+      () => _expired.completeError(
+        TimeoutException('Adoption deadline elapsed.'),
+      ),
+    );
+    return start();
   }
 }
 
@@ -260,3 +281,24 @@ ToolboxPublicSpaceDownloadException _storageFailure(String message) =>
       message,
       kind: ToolboxPublicSpaceDownloadFailureKind.storage,
     );
+
+Future<void> _validateOpenedTarget(
+  File source,
+  File target,
+  RandomAccessFile outputHandle,
+  _FileCryptoPublicSourceDeadline deadline,
+) async {
+  if (await deadline.wait(
+            () => FileSystemEntity.type(source.path, followLinks: false),
+          ) !=
+          FileSystemEntityType.file ||
+      await deadline.wait(
+            () => FileSystemEntity.type(target.path, followLinks: false),
+          ) !=
+          FileSystemEntityType.file ||
+      await deadline.wait(() => outputHandle.length()) != 0 ||
+      await deadline.wait(() => outputHandle.position()) != 0 ||
+      await deadline.wait(() => target.length()) != 0) {
+    throw _storageFailure('The adopted download target is invalid.');
+  }
+}

@@ -23,7 +23,7 @@ internal class SecureCommunicationBlePlugin(private val context: ComponentActivi
             "app.vocabulary.cipher_vault_toolbox/secure_communication_ble"
         private const val PROTOCOL_VERSION = 1
         private const val MAX_CAPSULE_BYTES = SecureBleFrameInbox.MAX_CAPSULE
-        private const val MAX_FRAME_BYTES = 514
+        private const val MAX_FRAME_BYTES = SecureBleFrameInbox.MAX_FRAME_BYTES
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -207,10 +207,16 @@ internal class SecureCommunicationBlePlugin(private val context: ComponentActivi
         val receiver = SecureBleGattReceiver(context, timeout)
         activeReceiver = receiver
         executor.execute {
-            var frames: List<ByteArray>? = null
+            var delivered = false
             var failure: String? = null
             try {
-                frames = receiver.receive()
+                receiver.receive { frames ->
+                    delivered = true
+                    main.post {
+                        if (activeReceiver === receiver && !closed) result.success(frames)
+                        else replyError(result, "ble_cancelled")
+                    }
+                }
             } catch (error: SecureBleFailure) {
                 failure = error.code
             } catch (_: Exception) {
@@ -221,8 +227,7 @@ internal class SecureCommunicationBlePlugin(private val context: ComponentActivi
                     if (receiver.cleanupFailed) sendUnavailable = true
                     if (activeReceiver === receiver) activeReceiver = null
                     receiving = false
-                    if (outcome == null) result.success(frames)
-                    else result.error(outcome, "BLE receive failed.", null)
+                    if (!delivered) result.error(outcome ?: "ble_receive_failed", "BLE receive failed.", null)
                 }
             }
         }

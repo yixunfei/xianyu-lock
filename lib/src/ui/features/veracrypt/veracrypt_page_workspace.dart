@@ -18,27 +18,152 @@ mixin VeraCryptPageWorkspace<TConfig extends VeraCryptPageConfig>
     await veraCryptStageSelectedForEditing();
     if (mounted &&
         veraCryptWorkspaceManifest != null &&
-        !identical(previous, veraCryptWorkspaceManifest) &&
+        previous?.workspaceId != veraCryptWorkspaceManifest?.workspaceId &&
         veraCryptWorkspaceMatchesSelection()) {
       await veraCryptOpenWorkspaceEditor();
     }
   }
 
   @override
-  void veraCryptClearWorkspaceSelection() {
-    veraCryptWorkspaceManifest = null;
-    veraCryptWorkspaceBoundContainer = null;
-    veraCryptWorkspaceOwner = null;
-    veraCryptWorkspaceChangeStatus = null;
-    veraCryptWorkspaceBusy = false;
-    veraCryptWorkspaceStatus = null;
-    veraCryptClearExternalEditorTracking();
-    veraCryptClearWorkspaceLocationTracking();
+  Future<bool> veraCryptReleaseWorkspaceForChange() async {
+    if (veraCryptWorkspaceBusy ||
+        veraCryptFsBusy ||
+        veraCryptFsExportBusy ||
+        veraCryptQuickLockBusy) {
+      return false;
+    }
+    final manifest = veraCryptWorkspaceManifest;
+    if (manifest == null) return true;
+    if (manifest.hasPendingCommit) {
+      veraCryptSetWorkspaceStatus(
+        'toolbox.crypto.veracrypt.workspace.indeterminate',
+      );
+      return false;
+    }
+    final snapshot = _veraCryptCaptureWorkspaceOperationSnapshot();
+    final owner = Object();
+    veraCryptWorkspaceOwner = owner;
+    setState(() => veraCryptWorkspaceBusy = true);
+    try {
+      final changes = await veraCryptWorkspaceManager.detectChanges(
+        manifest.workspaceId,
+      );
+      if (!_veraCryptWorkspaceSnapshotIsCurrent(snapshot)) return false;
+      if (changes.manifest.hasPendingCommit) return false;
+      var retained = changes.manifest;
+      if (changes.status == ToolboxVeraCryptWorkspaceChangeStatus.unchanged) {
+        final latest = await veraCryptWorkspaceManager.cleanupAfterCommit(
+          ToolboxVeraCryptWorkspaceCommitResult(
+            status: ToolboxVeraCryptWorkspaceCommitStatus.unchanged,
+            manifest: changes.manifest,
+          ),
+        );
+        if (!_veraCryptWorkspaceSnapshotIsCurrent(snapshot)) return false;
+        if (latest == null) {
+          setState(veraCryptClearWorkspaceSelection);
+          return true;
+        }
+        retained = latest;
+      }
+      setState(() {
+        veraCryptWorkspaceManifest = retained;
+        veraCryptWorkspaceChangeStatus =
+            changes.status == ToolboxVeraCryptWorkspaceChangeStatus.unchanged
+            ? ToolboxVeraCryptWorkspaceChangeStatus.dirty
+            : changes.status;
+      });
+      final prompt = _veraCryptCaptureWorkspaceOperationSnapshot();
+      final choice = await _chooseWorkspaceAction();
+      if (choice == null || !_veraCryptWorkspaceSnapshotIsCurrent(prompt)) {
+        return false;
+      }
+      if (choice == _WorkspaceChoice.save) {
+        setState(() => veraCryptWorkspaceBusy = false);
+        await veraCryptCommitWorkspace();
+        return mounted &&
+            veraCryptWorkspaceManifest == null &&
+            veraCryptSelectedFilePath == snapshot.containerPath &&
+            identical(veraCryptResult, snapshot.inspection);
+      }
+      final removed = await veraCryptWorkspaceManager.abandonIfSafe(
+        retained.workspaceId,
+      );
+      if (!removed || !_veraCryptWorkspaceSnapshotIsCurrent(prompt)) {
+        return false;
+      }
+      setState(veraCryptClearWorkspaceSelection);
+      return true;
+    } on Object catch (error) {
+      if (mounted &&
+          veraCryptWorkspaceManifest?.workspaceId == manifest.workspaceId) {
+        veraCryptShowWorkspaceError(
+          'toolbox.crypto.veracrypt.workspace.abandon_failed',
+          error,
+        );
+      }
+      return false;
+    } finally {
+      if (mounted && identical(veraCryptWorkspaceOwner, owner)) {
+        setState(() {
+          veraCryptWorkspaceOwner = null;
+          veraCryptWorkspaceBusy = false;
+        });
+      }
+    }
   }
+
+  Future<_WorkspaceChoice?> _chooseWorkspaceAction() =>
+      showDialog<_WorkspaceChoice>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(
+            cryptoToolText(
+              context,
+              'toolbox.crypto.veracrypt.quick_lock.unsaved_title',
+            ),
+          ),
+          content: Text(
+            cryptoToolText(
+              context,
+              'toolbox.crypto.veracrypt.workspace.abandon_confirm',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(
+                cryptoToolText(context, 'toolbox.crypto.common.cancel'),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, _WorkspaceChoice.discard),
+              child: Text(
+                cryptoToolText(
+                  context,
+                  'toolbox.crypto.veracrypt.workspace.abandon',
+                ),
+              ),
+            ),
+            FilledButton(
+              onPressed: veraCryptCanCommitWorkspace
+                  ? () => Navigator.pop(dialog, _WorkspaceChoice.save)
+                  : null,
+              child: Text(
+                cryptoToolText(
+                  context,
+                  'toolbox.crypto.veracrypt.workspace.commit_button',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
 
   @override
   Future<void> veraCryptStageSelectedForEditing() async {
-    if (veraCryptWorkspaceBusy) return;
+    if (veraCryptWorkspaceBusy || veraCryptFsBusy || veraCryptFsExportBusy) {
+      return;
+    }
     final containerPath = veraCryptSelectedFilePath;
     final session = veraCryptFsSession;
     final entry = veraCryptFsSelectedEntry;
@@ -55,6 +180,14 @@ mixin VeraCryptPageWorkspace<TConfig extends VeraCryptPageConfig>
       veraCryptSetWorkspaceStatus(
         'toolbox.crypto.veracrypt.workspace.read_only_entry',
       );
+      return;
+    }
+    if (!await veraCryptReleaseWorkspaceForChange() ||
+        !mounted ||
+        veraCryptFsBusy ||
+        !identical(entry, veraCryptFsSelectedEntry) ||
+        !identical(session, veraCryptFsSession) ||
+        containerPath != veraCryptSelectedFilePath) {
       return;
     }
     final operationEpoch = veraCryptBeginSensitiveOperation();
@@ -183,10 +316,7 @@ mixin VeraCryptPageWorkspace<TConfig extends VeraCryptPageConfig>
 
   @override
   Future<void> veraCryptCommitWorkspace() async {
-    final pendingRecovery =
-        veraCryptWorkspaceManifest?.hasPendingCommit == true &&
-        veraCryptWorkspaceBoundContainer == veraCryptSelectedFilePath;
-    if (!pendingRecovery && !veraCryptWorkspaceMatchesSelection()) return;
+    if (veraCryptWorkspaceBusy || !veraCryptCanCommitWorkspace) return;
     if (!veraCryptRequireWritableContainer()) {
       return;
     }
@@ -245,7 +375,9 @@ mixin VeraCryptPageWorkspace<TConfig extends VeraCryptPageConfig>
         veraCryptWorkspaceBusy = true;
         veraCryptWorkspaceStatus = cryptoToolText(
           context,
-          'toolbox.crypto.veracrypt.workspace.committing',
+          manifest.hasPendingCommit && manifest.isExpired
+              ? 'toolbox.crypto.veracrypt.workspace.checking'
+              : 'toolbox.crypto.veracrypt.workspace.committing',
         );
         veraCryptError = null;
       });
@@ -259,41 +391,13 @@ mixin VeraCryptPageWorkspace<TConfig extends VeraCryptPageConfig>
         keyFile: request.keyFile,
         cancellationToken: activeCancellation.service,
       );
-      if (!_veraCryptWorkspaceSnapshotIsCurrent(
-        request,
-        expectedEpoch: operationEpoch,
-      )) {
-        return;
-      }
-      if (veraCryptCommitAllowsPlaintextCleanup(result.status)) {
-        await veraCryptWorkspaceManager.abandon(manifest.workspaceId);
-        if (!_veraCryptWorkspaceSnapshotIsCurrent(
+      await veraCryptFinishWorkspaceCommit(
+        result,
+        () => _veraCryptWorkspaceSnapshotIsCurrent(
           request,
           expectedEpoch: operationEpoch,
-        )) {
-          return;
-        }
-        setState(() {
-          veraCryptClearWorkspaceSelection();
-          veraCryptWorkspaceStatus = cryptoToolText(
-            context,
-            veraCryptWorkspaceCommitStatusKey(result.status),
-          );
-        });
-        return;
-      }
-      setState(() {
-        veraCryptWorkspaceManifest = result.manifest;
-        veraCryptWorkspaceBusy = false;
-        veraCryptWorkspaceStatus = cryptoToolText(
-          context,
-          veraCryptWorkspaceCommitStatusKey(result.status),
-        );
-        veraCryptWorkspaceChangeStatus =
-            result.status == ToolboxVeraCryptWorkspaceCommitStatus.committed
-            ? ToolboxVeraCryptWorkspaceChangeStatus.unchanged
-            : veraCryptWorkspaceChangeStatus;
-      });
+        ),
+      );
     } on Object catch (error) {
       if (_veraCryptWorkspaceSnapshotIsCurrent(
         request,
@@ -441,6 +545,18 @@ mixin VeraCryptPageWorkspacePolicy<TConfig extends VeraCryptPageConfig>
   }
 
   @override
+  void veraCryptClearWorkspaceSelection() {
+    veraCryptWorkspaceManifest = null;
+    veraCryptWorkspaceBoundContainer = null;
+    veraCryptWorkspaceOwner = null;
+    veraCryptWorkspaceChangeStatus = null;
+    veraCryptWorkspaceBusy = false;
+    veraCryptWorkspaceStatus = null;
+    veraCryptClearExternalEditorTracking();
+    veraCryptClearWorkspaceLocationTracking();
+  }
+
+  @override
   bool veraCryptRequireWritableContainer() {
     if (veraCryptCanWriteSelectedContainer) {
       return true;
@@ -518,14 +634,36 @@ mixin VeraCryptPageWorkspacePolicy<TConfig extends VeraCryptPageConfig>
         'toolbox.crypto.veracrypt.workspace.indeterminate',
       ToolboxVeraCryptWorkspaceCommitStatus.cleanupPending =>
         'toolbox.crypto.veracrypt.workspace.cleanup_pending',
+      ToolboxVeraCryptWorkspaceCommitStatus.expired =>
+        'toolbox.crypto.veracrypt.workspace.expired',
     };
   }
 
-  bool veraCryptCommitAllowsPlaintextCleanup(
-    ToolboxVeraCryptWorkspaceCommitStatus status,
-  ) {
-    return status == ToolboxVeraCryptWorkspaceCommitStatus.committed ||
-        status == ToolboxVeraCryptWorkspaceCommitStatus.unchanged;
+  Future<void> veraCryptFinishWorkspaceCommit(
+    ToolboxVeraCryptWorkspaceCommitResult result,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
+    final retained = await veraCryptWorkspaceManager.cleanupAfterCommit(result);
+    if (!isCurrent()) return;
+    setState(() {
+      var key = veraCryptWorkspaceCommitStatusKey(result.status);
+      if (retained == null) {
+        veraCryptClearWorkspaceSelection();
+      } else {
+        veraCryptWorkspaceManifest = retained;
+        veraCryptWorkspaceBusy = false;
+        if (result.status == ToolboxVeraCryptWorkspaceCommitStatus.committed ||
+            result.status == ToolboxVeraCryptWorkspaceCommitStatus.unchanged) {
+          veraCryptWorkspaceChangeStatus =
+              ToolboxVeraCryptWorkspaceChangeStatus.dirty;
+          key = retained.hasPendingCommit
+              ? 'toolbox.crypto.veracrypt.workspace.indeterminate'
+              : 'toolbox.crypto.veracrypt.workspace.newer_edits';
+        }
+      }
+      veraCryptWorkspaceStatus = cryptoToolText(context, key);
+    });
   }
 
   String _workspaceMimeType(String fileName) {
@@ -542,6 +680,8 @@ mixin VeraCryptPageWorkspacePolicy<TConfig extends VeraCryptPageConfig>
     };
   }
 }
+
+enum _WorkspaceChoice { save, discard }
 
 final class _VeraCryptWorkspaceOperationSnapshot {
   const _VeraCryptWorkspaceOperationSnapshot({

@@ -121,6 +121,14 @@ final class _PasteSession implements SecureInputSession {
 }
 
 void _registerMainPart1() {
+  test('a credential copy without confirmed expiry never reports success', () {
+    final result = decodeSecureSecretActionResult(
+      _actionResponse('clipboardUnconfirmed'),
+    );
+    expect(result.status, ToolboxSecureSecretActionStatus.clipboardUnconfirmed);
+    expect(result.completed, isFalse);
+  });
+
   test('clearOwnedClipboard sends the strict version-only request', () async {
     _messenger.setMockMethodCallHandler(_channel, (call) async {
       expect(call.method, 'clearOwnedClipboard');

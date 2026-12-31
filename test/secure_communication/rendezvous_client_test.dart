@@ -16,6 +16,7 @@ final class _RendezvousClient extends http.BaseClient {
   int abortedReads = 0;
   final readStarted = Completer<void>();
   final requestMethods = <String>[];
+  final overrides = <String, Object?>{};
   int lifetimeSeconds = 120;
   final binding = Uint8List.fromList(List<int>.generate(32, (i) => i + 1));
   final route = base64Url
@@ -54,12 +55,17 @@ final class _RendezvousClient extends http.BaseClient {
             'expires':
                 DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 +
                 lifetimeSeconds,
+            ...overrides,
           }),
         ),
         'application/json',
       );
     }
-    if (request.method == 'PUT') return _response(204, const [], null);
+    if (request.method == 'PUT') {
+      final valid =
+          request.headers['content-type'] == 'application/octet-stream';
+      return _response(valid ? 204 : 415, const [], null);
+    }
     if (request.method == 'DELETE') return _response(204, const [], null);
     if (request.method == 'GET' && path.endsWith('/offer')) {
       if (pendingReads-- > 0) return _response(204, const [], null);
@@ -86,6 +92,22 @@ final class _RendezvousClient extends http.BaseClient {
 }
 
 void main() {
+  test('untrusted room fields fail with FormatException', () async {
+    for (final key in ['route', 'creatorToken', 'peerToken', 'expires']) {
+      final transport = _RendezvousClient();
+      transport.overrides[key] = key == 'expires' ? 9223372036854775807 : null;
+      final client = SecureCommunicationRendezvousClient.withClient(
+        endpoint: Uri.parse('https://rendezvous.example/v1'),
+        client: transport,
+      );
+      await expectLater(
+        client.createRoom(bindingDigest: transport.binding),
+        throwsFormatException,
+      );
+      client.close();
+    }
+  });
+
   _registerClientBasics();
   _registerClockSkewTests();
   _registerCancellationTests();
@@ -116,6 +138,9 @@ void _registerClientBasics() {
       'DELETE',
     ]);
     final put = transport.calls[1];
+    expect(transport.calls.first.headers['content-type'], 'application/json');
+    expect(put.headers['content-type'], 'application/octet-stream');
+    expect(transport.calls.last.headers['content-type'], isNull);
     expect(put.headers['x-cvt-binding-digest'], transport.bindingText);
     expect(put.headers['authorization'], 'Bearer ${transport.creatorToken}');
   });
@@ -137,9 +162,14 @@ void _registerClientBasics() {
         expiresAt: DateTime.now().add(const Duration(minutes: 1)),
       );
       expect(room.creatorToken, isNull);
+      await client.publishOffer(room, Uint8List.fromList([1, 2]));
+      expect(
+        transport.calls.single.headers['content-type'],
+        'application/octet-stream',
+      );
       expect(await client.readPeerOffer(room), isNull);
       expect(
-        transport.calls.single.headers['authorization'],
+        transport.calls.last.headers['authorization'],
         'Bearer ${transport.peerToken}',
       );
       client.close();

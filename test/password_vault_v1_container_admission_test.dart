@@ -18,8 +18,7 @@ void main() {
 
   test('rejects legacy unsealed revisions', () {
     final legacy = testPasswordVaultV1Container(marker: 1)
-      ..[ToolboxPasswordVaultV1.formatRevisionOffset] =
-          4;
+      ..[ToolboxPasswordVaultV1.formatRevisionOffset] = 4;
     expect(
       () => PasswordVaultV1ContainerAdmission.requireSupportedHeader(legacy),
       throwsFormatException,

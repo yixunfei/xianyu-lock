@@ -41,6 +41,9 @@ abstract final class TextSteganographyWorkflowPolicy {
     required bool hasCarriers,
   }) {
     return state.copyWith(
+      requiredCarriers: state.mode == TextSteganographyMode.encode
+          ? state.profile.minimumCarriers(state.bucket)
+          : state.profile.minimumCarriersForPayload(0),
       stage: hasCarriers
           ? TextSteganographyWorkflowStage.ready
           : TextSteganographyWorkflowStage.idle,
@@ -84,6 +87,9 @@ abstract final class TextSteganographyWorkflowPolicy {
     required String displayName,
   }) {
     return state.copyWith(
+      requiredCarriers: state.mode == TextSteganographyMode.encode
+          ? state.profile.minimumCarriers(state.bucket)
+          : state.profile.minimumCarriersForPayload(0),
       stage: TextSteganographyWorkflowStage.importing,
       sourceName: displayName,
       sourceBytes: 0,
@@ -112,6 +118,9 @@ abstract final class TextSteganographyWorkflowPolicy {
       throw StateError('Carrier admission profile does not match state.');
     }
     return state.copyWith(
+      requiredCarriers: state.mode == TextSteganographyMode.encode
+          ? state.profile.minimumCarriers(state.bucket)
+          : state.profile.minimumCarriersForPayload(0),
       stage: TextSteganographyWorkflowStage.ready,
       sourceName: batch.displayName,
       sourceBytes: batch.sourceBytes,

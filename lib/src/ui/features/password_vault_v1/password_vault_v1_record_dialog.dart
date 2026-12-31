@@ -291,12 +291,14 @@ class _PasswordVaultV1RecordDialogState
           onChanged: (_) {
             onReplaceChanged(!_editing || controller.text != originalValue);
           },
-          validator: (value) => _validateMetadataField(
-            labelKey: labelKey,
-            value: value ?? '',
-            maximumUtf8Bytes: maximumUtf8Bytes,
-            isRequired: isRequired,
-          ),
+          validator: (value) => _editing && value == originalValue
+              ? null
+              : _validateMetadataField(
+                  labelKey: labelKey,
+                  value: value ?? '',
+                  maximumUtf8Bytes: maximumUtf8Bytes,
+                  isRequired: isRequired,
+                ),
         ),
       ],
     );

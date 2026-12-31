@@ -209,9 +209,20 @@ void _reopenCases() {
     await reopened.configureMailbox(channelSettings());
     await expectLater(
       reopened.receiveMailbox(),
-      throwsA(isA<SecureTransportIndeterminateException>()),
+      throwsA(CommunicationOperationIssue.inboxAlreadyProcessed),
     );
+    expect(reopened.requiresReopen, isFalse);
     expect(calls, 1);
+    final original = channelArtifact();
+    client.stored = SecureCommunicationArtifact(
+      kind: original.kind,
+      generation: original.generation,
+      senderRole: original.senderRole,
+      slot: original.slot + 1,
+      bytes: original.bytes,
+    ).encode();
+    await reopened.receiveMailbox();
+    expect(calls, 2);
     expect(client.deletes, 0);
   });
 }

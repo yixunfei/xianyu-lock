@@ -106,6 +106,36 @@ final class ToolboxVeraCryptDirectoryIndex {
     );
   }
 
+  void checkPlacement(
+    int parent, {
+    bool directory = false,
+    ToolboxVeraCryptFat32Entry? moving,
+  }) {
+    const tooLarge = ToolboxVeraCryptFat32Exception(
+      ToolboxVeraCryptFat32ErrorCode.directoryTooLarge,
+    );
+    final destination = directoryByCluster(parent);
+    if (destination == null ||
+        (moving == null && entryCount >= maximumIndexedEntries) ||
+        childrenOfCluster(parent).length >= veracryptMaxFat32DirectoryEntries) {
+      throw tooLarge;
+    }
+    if (!directory && moving?.isDirectory != true) return;
+    final depth = destination.pathSegments.length + 1;
+    if (depth > maximumDirectoryDepth) throw tooLarge;
+    if (moving == null) return;
+    final source = directoryByCluster(moving.firstCluster);
+    if (source == null) throw tooLarge;
+    final prefix = '${_canonicalPath(source.pathSegments)}\u0000';
+    for (final node in _directoriesByCluster.values) {
+      if (node.pathSegments.length - source.pathSegments.length + depth >
+              maximumDirectoryDepth &&
+          _canonicalPath(node.pathSegments).startsWith(prefix)) {
+        throw tooLarge;
+      }
+    }
+  }
+
   List<ToolboxVeraCryptFat32Entry> childrenOfCluster(int directoryCluster) {
     final children = _childrenByCluster[directoryCluster];
     if (children == null) {

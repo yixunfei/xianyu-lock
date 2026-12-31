@@ -205,12 +205,29 @@ mixin VeraCryptPageExternalEdit<TConfig extends VeraCryptPageConfig>
       )) {
         return;
       }
-      if (changed.status != ToolboxVeraCryptWorkspaceChangeStatus.dirty) {
-        await _finishUnchangedExternalEdit(
-          pending,
-          changed.status,
-          operationEpoch,
+      if (changed.status == ToolboxVeraCryptWorkspaceChangeStatus.unchanged) {
+        await veraCryptFinishWorkspaceCommit(
+          ToolboxVeraCryptWorkspaceCommitResult(
+            manifest: changed.manifest,
+            status: ToolboxVeraCryptWorkspaceCommitStatus.unchanged,
+          ),
+          () => _pendingExternalEditIsCurrent(
+            pending,
+            expectedEpoch: operationEpoch,
+          ),
         );
+        return;
+      }
+      if (changed.status != ToolboxVeraCryptWorkspaceChangeStatus.dirty) {
+        setState(() {
+          veraCryptWorkspaceManifest = changed.manifest;
+          veraCryptWorkspaceChangeStatus = changed.status;
+          veraCryptWorkspaceBusy = false;
+          veraCryptWorkspaceStatus = cryptoToolText(
+            context,
+            veraCryptWorkspaceChangeStatusKey(changed.status),
+          );
+        });
         return;
       }
       await _commitPendingExternalEdit(
@@ -346,27 +363,6 @@ mixin VeraCryptPageExternalEdit<TConfig extends VeraCryptPageConfig>
     veraCryptWorkspaceLocationFocusTransferTimer = null;
   }
 
-  Future<void> _finishUnchangedExternalEdit(
-    _VeraCryptPendingExternalEdit pending,
-    ToolboxVeraCryptWorkspaceChangeStatus status,
-    int operationEpoch,
-  ) async {
-    await veraCryptWorkspaceManager.abandon(pending.workspaceId);
-    if (!_pendingExternalEditIsCurrent(
-      pending,
-      expectedEpoch: operationEpoch,
-    )) {
-      return;
-    }
-    setState(() {
-      veraCryptClearWorkspaceSelection();
-      veraCryptWorkspaceStatus = cryptoToolText(
-        context,
-        veraCryptWorkspaceChangeStatusKey(status),
-      );
-    });
-  }
-
   Future<void> _commitPendingExternalEdit({
     required _VeraCryptPendingExternalEdit pending,
     required VeraCryptUiCredential credentials,
@@ -396,37 +392,13 @@ mixin VeraCryptPageExternalEdit<TConfig extends VeraCryptPageConfig>
         keyFile: pending.keyFile,
         cancellationToken: cancellation.service,
       );
-      if (!_pendingExternalEditIsCurrent(
-        pending,
-        expectedEpoch: operationEpoch,
-      )) {
-        return;
-      }
-      if (veraCryptCommitAllowsPlaintextCleanup(result.status)) {
-        await veraCryptWorkspaceManager.abandon(pending.workspaceId);
-        if (!_pendingExternalEditIsCurrent(
+      await veraCryptFinishWorkspaceCommit(
+        result,
+        () => _pendingExternalEditIsCurrent(
           pending,
           expectedEpoch: operationEpoch,
-        )) {
-          return;
-        }
-        setState(() {
-          veraCryptClearWorkspaceSelection();
-          veraCryptWorkspaceStatus = cryptoToolText(
-            context,
-            veraCryptWorkspaceCommitStatusKey(result.status),
-          );
-        });
-        return;
-      }
-      setState(() {
-        veraCryptWorkspaceManifest = result.manifest;
-        veraCryptWorkspaceBusy = false;
-        veraCryptWorkspaceStatus = cryptoToolText(
-          context,
-          veraCryptWorkspaceCommitStatusKey(result.status),
-        );
-      });
+        ),
+      );
     } finally {
       veraCryptFinishFatIoOperation(cancellation);
     }

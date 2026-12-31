@@ -307,11 +307,13 @@ mixin SteganographyPageTextOperations<TConfig extends SteganographyPageConfig>
     required bool allowCarrierOverwrite,
     required bool capacityModeConfirmed,
   }) async {
-    final targetPath = await _newTextStegoTemporaryPath();
+    String? targetPath;
     _beginTextFilePathEmbed();
     final cancellation = steganographyBeginStegoAdmission();
     var adopted = false;
     try {
+      targetPath = await _newTextStegoTemporaryPath();
+      if (!steganographyIsOperationCurrent(operationEpoch)) return;
       final result = await steganographyRunPreparedTextFilePathEmbedPipeline(
         sourcePath: sourcePath,
         sourceBytes: sourceBytes,
@@ -338,7 +340,9 @@ mixin SteganographyPageTextOperations<TConfig extends SteganographyPageConfig>
       _adoptTextFilePathEmbedError(error, operationEpoch);
     } finally {
       steganographyFinishStegoAdmission(cancellation);
-      if (!adopted) await _deleteTextStegoTemporaryPath(targetPath);
+      if (!adopted && targetPath != null) {
+        await _deleteTextStegoTemporaryPath(targetPath);
+      }
       if (steganographyIsOperationCurrent(operationEpoch)) {
         setState(() => steganographyBusy = false);
       }

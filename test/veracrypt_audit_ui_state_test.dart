@@ -60,9 +60,10 @@ void main() {
     state.veraCryptFsSelectedEntry = manifest.toBaselineEntry();
     expect(state.veraCryptWorkspaceMatchesSelection(), isTrue);
     expect(
-      (state as VeraCryptPageWorkspace).veraCryptCommitAllowsPlaintextCleanup(
-        ToolboxVeraCryptWorkspaceCommitStatus.cleanupPending,
-      ),
+      ToolboxVeraCryptWorkspaceCommitResult(
+        status: ToolboxVeraCryptWorkspaceCommitStatus.cleanupPending,
+        manifest: manifest,
+      ).canAttemptCleanup,
       isFalse,
     );
     state.veraCryptSelectedFilePath = 'C:/two.hc';
@@ -75,6 +76,52 @@ void main() {
     // The real editor action must reject stale selection before invoking a provider.
     await state.veraCryptOpenWorkspaceEditor();
     expect(state.veraCryptExternalEditorActive, isFalse);
+    state.veraCryptWorkspaceManifest = null;
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  _registerWorkspaceRetryTest();
+}
+
+void _registerWorkspaceRetryTest() {
+  testWidgets('newer workspace edits can be retried after the browser closes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(home: buildVeraCryptToolPageForTesting()),
+    );
+    final state = tester.allStates.whereType<VeraCryptPageWorkspace>().single;
+    final manifest = _manifest();
+    state.veraCryptSelectedFilePath = 'C:/one.hc';
+    state.veraCryptWorkspaceBoundContainer = 'C:/one.hc';
+    state.veraCryptWorkspaceManifest = manifest;
+    state.veraCryptFsSelectedEntry = manifest.toBaselineEntry();
+    state.veraCryptWorkspaceBusy = true;
+    await state.veraCryptCloseFilesystemForWorkspaceCommit();
+    expect(state.veraCryptFsSelectedEntry, isNull);
+    final result = ToolboxVeraCryptWorkspaceCommitResult(
+      status: ToolboxVeraCryptWorkspaceCommitStatus.committed,
+      manifest: manifest.copyWith(
+        generation: 2,
+        status: ToolboxVeraCryptWorkspaceStatus.dirty,
+      ),
+    );
+    expect(result.canAttemptCleanup, isFalse);
+    await state.veraCryptFinishWorkspaceCommit(result, () => true);
+    expect(state.veraCryptWorkspaceManifest, same(result.manifest));
+    expect(state.veraCryptWorkspaceBusy, isFalse);
+    expect(
+      state.veraCryptWorkspaceChangeStatus,
+      ToolboxVeraCryptWorkspaceChangeStatus.dirty,
+    );
+    expect(state.veraCryptCanCommitWorkspace, isTrue);
+    state.veraCryptSelectedFilePath = 'C:/two.hc';
+    expect(state.veraCryptCanCommitWorkspace, isFalse);
+    state.veraCryptSelectedFilePath = 'C:/one.hc';
+    state.veraCryptFsSelectedEntry = manifest
+        .copyWith(entryFirstCluster: 9)
+        .toBaselineEntry();
+    expect(state.veraCryptCanCommitWorkspace, isFalse);
     state.veraCryptWorkspaceManifest = null;
     await tester.pumpWidget(const SizedBox.shrink());
   });

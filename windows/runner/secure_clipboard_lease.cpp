@@ -189,6 +189,18 @@ SecureClipboardWriteOutcome SecureClipboardLease::Write(
           next_ownership, cleanup_scheduled};
 }
 
+SecureClipboardWriteStatus SecureClipboardLease::FinishCredentialWrite(
+    const SecureClipboardWriteOutcome& outcome) {
+  // Handle-only writes have no Dart expiry timer. Never retry a write which
+  // may have committed, even when immediate ownership-bound cleanup succeeds.
+  if (outcome.status != SecureClipboardWriteStatus::kKnownNotWritten &&
+      !outcome.cleanup_scheduled) {
+    ClearOwned(outcome.ownership_id);
+    return SecureClipboardWriteStatus::kIndeterminate;
+  }
+  return outcome.status;
+}
+
 SecureClipboardClearStatus SecureClipboardLease::ClearOwned(
     const std::string& ownership_id) {
   if (ownership_id.empty() || ownership_id != ownership_id_) {
@@ -218,12 +230,17 @@ SecureClipboardClearStatus SecureClipboardLease::ClearOwned(
 }
 
 bool SecureClipboardLease::HandleWindowMessage(UINT message, WPARAM wparam) {
-  if (message != WM_TIMER || wparam != kExpiryTimerId) {
+  if (message != WM_TIMER || !timer_active_ || wparam != timer_id_) {
     return false;
   }
   if (timer_active_) {
-    ::KillTimer(platform_window_, kExpiryTimerId);
+    ::KillTimer(platform_window_, timer_id_);
     timer_active_ = false;
+  }
+  const auto now = ::GetTickCount64();
+  if (now < deadline_ms_ &&
+      ScheduleTimer(static_cast<UINT>(deadline_ms_ - now))) {
+    return true;
   }
   HandleExpiry();
   return true;
@@ -253,10 +270,12 @@ bool SecureClipboardLease::ClipboardHasOwnership(
 
 bool SecureClipboardLease::ScheduleTimer(UINT milliseconds) {
   if (timer_active_) {
-    ::KillTimer(platform_window_, kExpiryTimerId);
+    ::KillTimer(platform_window_, timer_id_);
   }
+  ++timer_id_;
+  deadline_ms_ = ::GetTickCount64() + milliseconds;
   timer_active_ =
-      ::SetTimer(platform_window_, kExpiryTimerId, milliseconds, nullptr) != 0;
+      ::SetTimer(platform_window_, timer_id_, milliseconds, nullptr) != 0;
   return timer_active_;
 }
 
@@ -280,7 +299,7 @@ void SecureClipboardLease::HandleExpiry() {
 
 void SecureClipboardLease::ResetRecord() {
   if (timer_active_) {
-    ::KillTimer(platform_window_, kExpiryTimerId);
+    ::KillTimer(platform_window_, timer_id_);
     timer_active_ = false;
   }
   expected_sequence_ = 0;

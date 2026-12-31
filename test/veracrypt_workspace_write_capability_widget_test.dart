@@ -204,6 +204,14 @@ final class _FakeVeraCryptState extends Fake
 
   @override
   bool get veraCryptWorkspaceBusy => false;
+  @override
+  bool get veraCryptFsBusy => false;
+  @override
+  bool get veraCryptFsExportBusy => false;
+  @override
+  bool veraCryptWorkspaceMatchesSelection() => manifest != null;
+  @override
+  bool get veraCryptCanCommitWorkspace => manifest != null;
 
   @override
   ToolboxVeraCryptWorkspaceManifest? get veraCryptWorkspaceManifest => manifest;

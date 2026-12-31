@@ -20,6 +20,138 @@ function Get-CvtProjectVersion {
   return $match.Groups[1].Value.Trim()
 }
 
+function Get-CvtFlutterOption {
+  param([string[]]$Arguments, [string]$Name)
+  $value = $null
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    $item = $Arguments[$i]
+    if ($item -ceq "--$Name") {
+      $i++
+      if ($i -ge $Arguments.Count) { throw "Missing --$Name value." }
+      $candidate = $Arguments[$i]
+    } elseif ($item.StartsWith("--$Name=", [StringComparison]::Ordinal)) {
+      $candidate = $item.Substring($Name.Length + 3)
+    } else { continue }
+    if ($null -ne $value -or [string]::IsNullOrWhiteSpace($candidate)) {
+      throw "Empty or duplicate --$Name option."
+    }
+    $value = $candidate
+  }
+  return $value
+}
+
+function Resolve-CvtBuildVersion {
+  param([string]$ProjectRoot, [string]$BuildName = '', [string]$BuildNumber = '',
+        [string[]]$FlutterArgs = @())
+  $parts = (Get-CvtProjectVersion -ProjectRoot $ProjectRoot).Split('+')
+  $name = Get-CvtFlutterOption -Arguments $FlutterArgs -Name 'build-name'
+  $number = Get-CvtFlutterOption -Arguments $FlutterArgs -Name 'build-number'
+  if (($name -and $BuildName.Trim()) -or ($number -and $BuildNumber.Trim())) {
+    throw 'Specify each version component only once.'
+  }
+  if (-not $name) { $name = $BuildName.Trim() }
+  if (-not $number) { $number = $BuildNumber.Trim() }
+  if (-not $name) { $name = $parts[0] }
+  if (-not $number -and $parts.Count -gt 1) { $number = $parts[1] }
+  if ($name -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$' -or $number -notmatch '^[1-9]\d*$') {
+    throw 'Expected a valid build name and a positive numeric build number.'
+  }
+  return "$name+$number"
+}
+
+function Get-CvtTargetAbis {
+  param([string[]]$FlutterArgs = @())
+  if (@($FlutterArgs | Where-Object { $_ -match '^--(no-)?split-per-abi(=|$)' }).Count) {
+    throw 'Choose APK splitting with the packaging switch, not FlutterArgs.'
+  }
+  $mapping = [ordered]@{
+    'android-arm' = 'armeabi-v7a'
+    'android-arm64' = 'arm64-v8a'
+    'android-x64' = 'x86_64'
+  }
+  $platforms = Get-CvtFlutterOption -Arguments $FlutterArgs -Name 'target-platform'
+  if (-not $platforms) { return @($mapping.Values) }
+  $seen = @{}
+  foreach ($platform in $platforms.Split(',')) {
+    if (-not $mapping.Contains($platform) -or $seen.ContainsKey($platform)) {
+      throw "Unsupported or duplicate Android target: $platform"
+    }
+    $seen[$platform] = $true
+    $mapping[$platform]
+  }
+}
+
+function Get-CvtVersionedFlutterArgs {
+  param([string]$Version, [string[]]$FlutterArgs = @())
+  # Desktop Flutter does not inherit a build number when only a name is set.
+  $parts = $Version.Split('+')
+  if (-not (Get-CvtFlutterOption -Arguments $FlutterArgs -Name 'build-name')) {
+    "--build-name=$($parts[0])"
+  }
+  if (-not (Get-CvtFlutterOption -Arguments $FlutterArgs -Name 'build-number')) {
+    "--build-number=$($parts[1])"
+  }
+  $FlutterArgs
+}
+
+function Assert-CvtAndroidPackageVersion {
+  param([string]$PackageLine, [string]$Abi, [string]$Version)
+  $parts = $Version.Split('+')
+  $offsets = @{ 'universal'=0; 'armeabi-v7a'=1000; 'arm64-v8a'=2000; 'x86_64'=4000 }
+  if (-not $offsets.ContainsKey($Abi) -or
+      $PackageLine -cnotmatch "^package: .*?\bversionCode='(\d+)' .*?\bversionName='([^']+)'") {
+    throw "Cannot read Android package version for $Abi."
+  }
+  if ($Matches[2] -cne $parts[0] -or [long]$Matches[1] -ne ([long]$parts[1] + $offsets[$Abi])) {
+    throw "Android package metadata does not match $Version for $Abi."
+  }
+}
+
+function Assert-CvtApkVersion {
+  param([object[]]$Artifacts, [string]$Version)
+  $aapt = Get-CvtAndroidSdkTool -ToolName 'aapt2'
+  foreach ($artifact in $Artifacts) {
+    $metadata = @(& $aapt dump badging $artifact.Path)
+    if ($LASTEXITCODE -ne 0 -or $metadata.Count -eq 0) {
+      throw "Cannot read APK version: $($artifact.Path)"
+    }
+    Assert-CvtAndroidPackageVersion -PackageLine $metadata[0] -Abi $artifact.Abi -Version $Version
+  }
+}
+
+function Assert-CvtAppBundleVersion {
+  param([string]$Path, [string]$Version)
+  # aapt2 reads the protobuf manifest if it is at the root of the archive.
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $manifestArchive = [IO.Path]::GetTempFileName()
+  try {
+    $bundle = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+      $entry = $bundle.GetEntry('base/manifest/AndroidManifest.xml')
+      if ($null -eq $entry) { throw 'Missing base manifest in App Bundle.' }
+      $stream = [IO.File]::OpenWrite($manifestArchive)
+      try {
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+      } catch { $stream.Dispose(); throw }
+      try {
+        $target = $archive.CreateEntry('AndroidManifest.xml').Open()
+        try {
+          $source = $entry.Open()
+          try { $source.CopyTo($target) } finally { $source.Dispose() }
+        } finally { $target.Dispose() }
+      } finally { $archive.Dispose() }
+    } finally { $bundle.Dispose() }
+    Assert-CvtApkVersion -Artifacts @([pscustomobject]@{ Abi='universal'; Path=$manifestArchive }) -Version $Version
+  } finally { [IO.File]::Delete($manifestArchive) }
+}
+
+function Assert-CvtWindowsVersion {
+  param([string]$Path, [string]$Version)
+  if ((Get-Item -LiteralPath $Path).VersionInfo.ProductVersion -cne $Version) {
+    throw "Windows executable version does not match $Version."
+  }
+}
+
 function Invoke-CvtNativeChecked {
   param(
     [Parameter(Mandatory = $true)]
@@ -90,7 +222,8 @@ function Get-CvtAndroidApkSources {
     [Parameter(Mandatory = $true)]
     [ValidateSet('debug', 'profile', 'release')]
     [string]$BuildMode,
-    [switch]$SplitPerAbi
+    [switch]$SplitPerAbi,
+    [string[]]$TargetAbis = @('armeabi-v7a', 'arm64-v8a', 'x86_64')
   )
 
   $outputRoot = Join-Path $ProjectRoot 'build\app\outputs\flutter-apk'
@@ -110,7 +243,7 @@ function Get-CvtAndroidApkSources {
   }
 
   $artifacts = @()
-  foreach ($abi in @('armeabi-v7a', 'arm64-v8a', 'x86_64')) {
+  foreach ($abi in $TargetAbis) {
     $apkPath = Join-Path $outputRoot "app-$abi-$BuildMode.apk"
     if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
       throw "Split Android APK not found for ABI '$abi': $apkPath"

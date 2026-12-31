@@ -81,14 +81,35 @@ void SecureCommunicationPairingWindow::Show() {
   RECT owner_rect{};
   ::GetWindowRect(owner_, &owner_rect);
   RECT bounds{0, 0, static_cast<LONG>(480 * scale_), static_cast<LONG>(535 * scale_)};
-  ::AdjustWindowRectEx(&bounds, WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (!::GetMonitorInfoW(::MonitorFromWindow(owner_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    Finish("unavailable");
+    return;
+  }
+  constexpr DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VSCROLL;
+  ::AdjustWindowRectExForDpi(&bounds, style, FALSE, WS_EX_DLGMODALFRAME, ::GetDpiForWindow(owner_));
+  const RECT work = monitor.rcWork;
+  const LONG width = std::min(bounds.right - bounds.left +
+      ::GetSystemMetricsForDpi(SM_CXVSCROLL, ::GetDpiForWindow(owner_)), work.right - work.left);
+  const LONG height = std::min(bounds.bottom - bounds.top, work.bottom - work.top);
+  const LONG left = std::clamp(owner_rect.left + 20, work.left, work.right - width);
+  const LONG top = std::clamp(owner_rect.top + 20, work.top, work.bottom - height);
   window_ = ::CreateWindowExW(WS_EX_DLGMODALFRAME, kClass, L"Trusted pairing",
-      WS_POPUP | WS_CAPTION | WS_SYSMENU, owner_rect.left + 20, owner_rect.top + 20,
-      bounds.right - bounds.left, bounds.bottom - bounds.top, owner_, nullptr, cls.hInstance, this);
+      style, left, top, width, height, owner_, nullptr, cls.hInstance, this);
   if (window_ == nullptr || !SecureDisplayGuard::RegisterWindow(window_)) {
     Finish("unavailable");
     return;
   }
+  RECT client{};
+  ::GetClientRect(window_, &client);
+  if (client.right <= 0 || client.bottom <= 0) { Finish("unavailable"); return; }
+  scale_ = std::min(scale_, client.right / 480.0);
+  const int content = static_cast<int>(535 * scale_);
+  max_scroll_ = std::max(0, content - static_cast<int>(client.bottom));
+  SCROLLINFO info{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS, 0,
+      content - 1, static_cast<UINT>(client.bottom), 0, 0};
+  ::SetScrollInfo(window_, SB_VERT, &info, TRUE);
   ::ImmAssociateContextEx(window_, nullptr, 0);
   started_ = ::GetTickCount64();
   if (::SetTimer(window_, 1, 100, nullptr) == 0) { Finish("unavailable"); return; }
@@ -139,6 +160,7 @@ void SecureCommunicationPairingWindow::Paint() {
   ::GetClientRect(window_, &client);
   ::FillRect(dc, &client, ::GetSysColorBrush(COLOR_WINDOW));
   if (admitted_ && Check()) {
+    ::SetViewportOrgEx(dc, 0, -scroll_, nullptr);
     const HFONT font = ::CreateFontW(static_cast<int>(-18 * scale_), 0, 0, 0,
         FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
         FIXED_PITCH, L"Consolas");
@@ -165,6 +187,12 @@ void SecureCommunicationPairingWindow::Paint() {
     text(24, 430, L"Backspace");
     text(260, 430, L"Confirm pairing");
     text(24, 488, L"Cancel");
+    if (focused_ >= 0) {
+      RECT focus = ControlRect(focused_);
+      ::InflateRect(&focus, -3, -3);
+      ::DrawFocusRect(dc, &focus);
+    }
+    ::SetViewportOrgEx(dc, 0, 0, nullptr);
     ::SecureZeroMemory(local.data(), sizeof(local));
     ::SecureZeroMemory(entered.data(), sizeof(entered));
     ::SelectObject(dc, previous);
@@ -173,28 +201,74 @@ void SecureCommunicationPairingWindow::Paint() {
   ::EndPaint(window, &paint);
 }
 
+RECT SecureCommunicationPairingWindow::ControlRect(int index) const {
+  RECT box{};
+  if (index < 16) {
+    const int left = 24 + (index % 4) * 108;
+    const int top = 192 + (index / 4) * 54;
+    box = {left, top, left + 98, top + 44};
+  } else if (index == 16) box = {24, 420, 225, 466};
+  else if (index == 17) box = {250, 420, 456, 466};
+  else box = {24, 480, 180, 530};
+  return {static_cast<LONG>(box.left * scale_), static_cast<LONG>(box.top * scale_),
+          static_cast<LONG>(box.right * scale_), static_cast<LONG>(box.bottom * scale_)};
+}
+
+void SecureCommunicationPairingWindow::Scroll(int offset) {
+  scroll_ = std::clamp(scroll_ + offset, 0, max_scroll_);
+  ::SetScrollPos(window_, SB_VERT, scroll_, TRUE);
+  ::InvalidateRect(window_, nullptr, TRUE);
+}
+
+void SecureCommunicationPairingWindow::Key(WPARAM key) {
+  if (key == VK_ESCAPE) { Cancel(); return; }
+  if (!admitted_ || !Check()) return;
+  RECT client{};
+  ::GetClientRect(window_, &client);
+  if (key == VK_TAB) {
+    const bool reverse = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    focused_ = (focused_ < 0) ? (reverse ? 18 : 0) : (focused_ + (reverse ? 18 : 1)) % 19;
+    const RECT box = ControlRect(focused_);
+    Scroll(box.top < scroll_ ? box.top - scroll_ :
+        std::max(0L, box.bottom - client.bottom - scroll_));
+  } else if (key == VK_PRIOR || key == VK_NEXT || key == VK_UP || key == VK_DOWN) {
+    focused_ = -1;
+    Scroll(key == VK_PRIOR ? -client.bottom : key == VK_NEXT ? client.bottom : key == VK_UP ? -32 : 32);
+  } else if (key == VK_BACK) {
+    Activate(16);
+  } else if ((key == VK_RETURN || key == VK_SPACE) && focused_ >= 0) {
+    const RECT box = ControlRect(focused_);
+    if (box.top >= scroll_ && box.bottom <= scroll_ + client.bottom) Activate(focused_);
+  }
+}
+
 void SecureCommunicationPairingWindow::Click(int x, int y) {
-  if (!admitted_ || !Check()) { Finish("unavailable"); return; }
-  x = static_cast<int>(x / scale_);
-  y = static_cast<int>(y / scale_);
-  if (y >= 192 && y < 408 && x >= 24 && x < 456) {
-    const int column = (x - 24) / 108;
-    const int row = (y - 192) / 54;
-    if ((x - 24) % 108 < 98 && (y - 192) % 54 < 44 && digits_ < 32) {
-      const auto digit = static_cast<uint8_t>(row * 4 + column);
-      if (digits_ % 2 == 0) entered_[digits_ / 2] = static_cast<uint8_t>(digit << 4);
-      else entered_[digits_ / 2] |= digit;
-      ++digits_;
+  for (int index = 0; index < 19; ++index) {
+    const RECT box = ControlRect(index);
+    if (::PtInRect(&box, POINT{x, y + scroll_})) {
+      focused_ = index;
+      Activate(index);
+      return;
     }
-  } else if (y >= 420 && y <= 466 && x >= 24 && x < 225 && digits_ > 0) {
+  }
+}
+
+void SecureCommunicationPairingWindow::Activate(int index) {
+  if (!admitted_ || !Check()) { Finish("unavailable"); return; }
+  if (index >= 0 && index < 16 && digits_ < 32) {
+    const auto digit = static_cast<uint8_t>(index);
+    if (digits_ % 2 == 0) entered_[digits_ / 2] = static_cast<uint8_t>(digit << 4);
+    else entered_[digits_ / 2] |= digit;
+    ++digits_;
+  } else if (index == 16 && digits_ > 0) {
     --digits_;
     entered_[digits_ / 2] &= digits_ % 2 == 0 ? 0 : 0xf0;
-  } else if (y >= 420 && y <= 466 && x >= 250 && x < 456 && digits_ == 32) {
+  } else if (index == 17 && digits_ == 32) {
     const bool confirmed = SecureCommunicationPairingNative::Instance().Confirm(handle_, entered_);
     if (!Check()) { Finish("unavailable"); return; }
     Finish(confirmed ? "completed" : "mismatch");
     return;
-  } else if (y >= 480 && x >= 24 && x < 180) { Cancel(); return; }
+  } else if (index == 18) { Cancel(); return; }
   ::InvalidateRect(window_, nullptr, TRUE);
 }
 
@@ -228,7 +302,28 @@ LRESULT CALLBACK SecureCommunicationPairingWindow::WindowProcedure(
       state->Click(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)); return 0;
     case WM_CLOSE: state->Cancel(); return 0;
     case WM_KEYDOWN:
-      if (wparam == VK_ESCAPE) state->Cancel();
+      if ((lparam & (1LL << 30)) == 0 || (wparam != VK_RETURN && wparam != VK_SPACE))
+        state->Key(wparam);
+      return 0;
+    case WM_MOUSEWHEEL:
+      state->focused_ = -1;
+      state->wheel_remainder_ -= GET_WHEEL_DELTA_WPARAM(wparam) * 60;
+      state->Scroll(state->wheel_remainder_ / WHEEL_DELTA);
+      state->wheel_remainder_ %= WHEEL_DELTA;
+      return 0;
+    case WM_VSCROLL: {
+      SCROLLINFO info{sizeof(SCROLLINFO), SIF_TRACKPOS | SIF_PAGE};
+      if (!::GetScrollInfo(window, SB_VERT, &info)) return 0;
+      state->focused_ = -1;
+      switch (LOWORD(wparam)) {
+        case SB_LINEUP: state->Scroll(-32); break;
+        case SB_LINEDOWN: state->Scroll(32); break;
+        case SB_PAGEUP: state->Scroll(-static_cast<int>(info.nPage)); break;
+        case SB_PAGEDOWN: state->Scroll(static_cast<int>(info.nPage)); break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION:
+          state->Scroll(info.nTrackPos - state->scroll_); break;
+      }
+    }
       return 0;
     case WM_CHAR: case WM_IME_CHAR: case WM_IME_COMPOSITION: return 0;
   }

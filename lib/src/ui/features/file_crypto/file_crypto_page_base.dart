@@ -116,6 +116,7 @@ abstract interface class FileCryptoPageOperations {
   Future<String> fileCryptoExportTemporaryOutputAdmitted({
     required String sourcePath,
     required String targetPath,
+    bool allowReplacement = true,
     required String expectedSha256,
     required bool normalizePrivateTimestamps,
   });

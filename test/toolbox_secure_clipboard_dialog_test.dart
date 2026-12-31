@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:cipher_vault_toolbox/src/app/clipboard_cleanup_notices.dart';
+import 'package:cipher_vault_toolbox/src/i18n/app_i18n.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_secure_clipboard.dart';
 import 'package:cipher_vault_toolbox/src/services/secure_input/secure_input_models.dart';
 import 'package:cipher_vault_toolbox/src/ui/pages/toolbox_crypto_security_test_api.dart';
@@ -77,6 +79,60 @@ void main() {
 
   _registerOversizedTextReachesNoNativeWriteAfterConfirmation();
   _registerHighRiskClipboardPolicy();
+  _registerUnconfirmedCleanupNotice();
+}
+
+void _registerUnconfirmedCleanupNotice() {
+  testWidgets('unconfirmed clipboard cleanup is reported on resume', (
+    tester,
+  ) async {
+    final receipt = Completer<void>();
+    var clipboard = '';
+    final client = createClient(
+      ordinaryReader: () async => clipboard,
+      ordinaryWriter: (value) async {
+        await receipt.future;
+        clipboard = value;
+      },
+    );
+    final key = GlobalKey<NavigatorState>();
+    final notices = ClipboardCleanupNotices(key, client: client)..start();
+    addTearDown(notices.dispose);
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: key, home: const Scaffold()),
+    );
+    final pending = client.writeOrdinaryOwned(
+      text: 'late value',
+      ttl: const Duration(seconds: 30),
+      requestId: client.createRequestId(),
+      capabilities: const ToolboxSecureClipboardCapabilities.ordinaryFallback(),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect((await pending).status, ToolboxClipboardWriteStatus.indeterminate);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(const Duration(milliseconds: 799));
+    expect(client.cleanupUnconfirmed.value, isFalse);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(client.cleanupUnconfirmed.value, isTrue);
+    expect(find.byType(SnackBar), findsNothing);
+    receipt.complete();
+    await tester.pump();
+    expect(clipboard, 'late value', reason: 'the proof has been discarded');
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(client.cleanupUnconfirmed.value, isFalse);
+    expect(
+      find.text(
+        AppI18n('en').t('toolbox.crypto.clipboard.cleanup_unconfirmed'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('late value'), findsNothing);
+    await tester.pump(const Duration(seconds: 9));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+  });
 }
 
 void _registerHighRiskClipboardPolicy() {
@@ -152,6 +208,12 @@ void _registerPlatformHintsPathWritesOnceAndShowsNoFallbackDialog() {
     await _confirmRiskAndSettle(tester);
 
     expect(_copyCount(tester), '1');
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('crypto_clipboard_test_ttl')))
+          .data,
+      '30',
+    );
     expect(methods, <String>['getCapabilities', 'copySensitive']);
     expect(
       find.byKey(const ValueKey('crypto_clipboard_fallback_dialog')),
@@ -550,6 +612,12 @@ void _registerHighRiskClipboardPolicyPart2() {
     await tester.pumpAndSettle();
 
     expect(ttlValues, <int>[10]);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('crypto_clipboard_test_ttl')))
+          .data,
+      '10',
+    );
     expect(
       find.byKey(const ValueKey('crypto_clipboard_risk_dialog')),
       findsOneWidget,

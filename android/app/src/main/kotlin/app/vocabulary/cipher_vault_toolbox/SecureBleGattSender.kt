@@ -49,10 +49,15 @@ internal class SecureBleGattSender(
             ?: throw SecureBleFailure("ble_receipt_unavailable")
         if (!gatt.requestMtu(517)) throw SecureBleFailure("ble_mtu_unavailable")
         operation.await(mtuReady, 5_000, "ble_mtu_timeout")
-        for (frame in frames) {
+        val inbox = SecureBleFrameInbox()
+        val outgoing = try {
+            frames.forEach { inbox.accept(address, it) }
+            inbox.framesForMtu(address, mtu)
+        } finally { inbox.clear() }
+        for (frame in outgoing) {
             operation.checkActive()
             checkPermission()
-            if (frame.size > mtu - 3) throw SecureBleFailure("ble_mtu_too_small")
+            if (frame.size > minOf(SecureBleFrameInbox.MAX_FRAME_BYTES, mtu - 3)) throw SecureBleFailure("ble_mtu_too_small")
             write(gatt, frame)
             operation.bytesTransferred.addAndGet(frame.size - 34)
         }

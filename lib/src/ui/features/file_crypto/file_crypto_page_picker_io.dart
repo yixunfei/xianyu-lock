@@ -170,6 +170,7 @@ mixin FileCryptoPagePickerIo<TConfig extends FileCryptoPageConfig>
   Future<String> fileCryptoExportTemporaryOutputAdmitted({
     required String sourcePath,
     required String targetPath,
+    bool allowReplacement = true,
     required String expectedSha256,
     required bool normalizePrivateTimestamps,
   }) async {
@@ -181,6 +182,7 @@ mixin FileCryptoPagePickerIo<TConfig extends FileCryptoPageConfig>
         controller: fileCryptoAdmissionController,
         sourcePath: sourcePath,
         targetPath: targetPath,
+        allowReplacement: allowReplacement,
         expectedSha256: expectedSha256,
         normalizePrivateTimestamps: normalizePrivateTimestamps,
         cancellationToken: cancellationToken,

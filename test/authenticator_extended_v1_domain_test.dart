@@ -24,29 +24,32 @@ final class _FakeSeedHandle implements AuthenticatorExtendedV1SeedHandle {
 }
 
 void _registerMainPart1() {
-  test('extended v1 account keeps only display metadata and validates TOTP bounds', () {
-    final created = DateTime.utc(2026, 8, 6, 12);
-    final account = AuthenticatorExtendedV1Account(
-      id: Uint8List.fromList(List<int>.filled(16, 7)),
-      revision: 1,
-      type: AuthenticatorExtendedV1Type.totp,
-      algorithm: AuthenticatorExtendedV1Algorithm.sha256,
-      digits: 8,
-      createdAt: created,
-      updatedAt: created,
-      issuer: 'Example',
-      accountName: 'alice@example.test',
-      periodSeconds: 30,
-      group: 'work',
-      iconKey: 'issuer.example',
-      favorite: true,
-    );
+  test(
+    'extended v1 account keeps only display metadata and validates TOTP bounds',
+    () {
+      final created = DateTime.utc(2026, 8, 6, 12);
+      final account = AuthenticatorExtendedV1Account(
+        id: Uint8List.fromList(List<int>.filled(16, 7)),
+        revision: 1,
+        type: AuthenticatorExtendedV1Type.totp,
+        algorithm: AuthenticatorExtendedV1Algorithm.sha256,
+        digits: 8,
+        createdAt: created,
+        updatedAt: created,
+        issuer: 'Example',
+        accountName: 'alice@example.test',
+        periodSeconds: 30,
+        group: 'work',
+        iconKey: 'issuer.example',
+        favorite: true,
+      );
 
-    expect(account.displayTitle, 'Example');
-    expect(account.displaySubtitle, 'alice@example.test');
-    expect(account.isTotp, isTrue);
-    expect(account.copyWith(favorite: false).favorite, isFalse);
-  });
+      expect(account.displayTitle, 'Example');
+      expect(account.displaySubtitle, 'alice@example.test');
+      expect(account.isTotp, isTrue);
+      expect(account.copyWith(favorite: false).favorite, isFalse);
+    },
+  );
 
   test('extended v1 code snapshot exposes expiry without any seed field', () {
     final generated = DateTime.utc(2026, 8, 6, 12);

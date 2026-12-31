@@ -97,6 +97,9 @@ void _registerTextSteganographyEncodePageTest() {
 
     expect(output.savedCarriers, hasLength(carriers.length));
     expect(find.text('Saved: encoded.txt'), findsOneWidget);
+    controller.setMode(TextSteganographyMode.decode);
+    await tester.pumpAndSettle();
+    expect(find.text('Saved: encoded.txt'), findsNothing);
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 10)));
 }

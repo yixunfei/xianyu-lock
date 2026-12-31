@@ -39,11 +39,14 @@ class SecureClipboardLease {
 
   SecureClipboardWriteOutcome Write(const wchar_t* text, size_t text_length,
                                     int32_t ttl_seconds, bool sensitive);
+  SecureClipboardWriteStatus FinishCredentialWrite(
+      const SecureClipboardWriteOutcome& outcome);
   SecureClipboardClearStatus ClearOwned(const std::string& ownership_id);
   bool HandleWindowMessage(UINT message, WPARAM wparam);
 
  private:
-  static constexpr UINT_PTR kExpiryTimerId = 0x43565443;
+  UINT_PTR timer_id_ = 0x43565443;
+  ULONGLONG deadline_ms_ = 0;
 
   bool HasSensitiveFormats() const;
   bool ClipboardHasOwnership(const std::string& ownership_id) const;

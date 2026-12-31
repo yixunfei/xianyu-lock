@@ -28,7 +28,8 @@ $completed = 0
 $failed = 0
 $wall = [System.Diagnostics.Stopwatch]::StartNew()
 
-$runnerExitCode = 0
+$batch = 0
+$errorsByTest = @{}
 $runnerFailed = $false
 try {
   & (Join-Path $PSScriptRoot 'run_test_suite.ps1') `
@@ -44,13 +45,24 @@ try {
     } catch {
       return
     }
+    if ($null -eq $event -or $event.PSObject.Properties.Name -notcontains 'type') { return }
+    if ($event.type -eq 'cvtBatch') {
+      $batch = [int]$event.batch
+      return
+    }
+    if ($event.type -eq 'error') {
+      $id = "$batch/$($event.testID)"
+      if (-not $errorsByTest.ContainsKey($id)) { $errorsByTest[$id] = @() }
+      $errorsByTest[$id] += $event
+      return
+    }
     if ($event.type -eq 'suite') {
-      $suites[[string]$event.suite.id] = [string]$event.suite.path
+      $suites["$batch/$($event.suite.id)"] = [string]$event.suite.path
       return
     }
     if ($event.type -eq 'testStart') {
-      $testId = [string]$event.test.id
-      $suiteId = [string]$event.test.suiteID
+      $testId = "$batch/$($event.test.id)"
+      $suiteId = "$batch/$($event.test.suiteID)"
       $testSuites[$testId] = $suiteId
       $testNames[$testId] = [string]$event.test.name
       $testStarts[$testId] = [int64]$event.time
@@ -66,26 +78,22 @@ try {
     $completed += 1
     if ($event.result -eq 'failure' -or $event.result -eq 'error') {
       $failed += 1
-      $failedTestId = [string]$event.testID
+      $failedTestId = "$batch/$($event.testID)"
       $failureDetails.Add([PSCustomObject]@{
           Test = if ($testNames.ContainsKey($failedTestId)) {
             $testNames[$failedTestId]
           } else {
             $failedTestId
           }
-          Error = if ($event.PSObject.Properties.Name -contains 'error') {
-            [string]$event.error
-          } else {
-            ''
-          }
-          Stack = if ($event.PSObject.Properties.Name -contains 'stackTrace') {
-            [string]$event.stackTrace
-          } else {
-            ''
-          }
+          Error = (@($errorsByTest[$failedTestId]) + @($event) | ForEach-Object {
+            if ($null -ne $_ -and $_.PSObject.Properties.Name -contains 'error') { [string]$_.error }
+          }) -join [Environment]::NewLine
+          Stack = (@($errorsByTest[$failedTestId]) + @($event) | ForEach-Object {
+            if ($null -ne $_ -and $_.PSObject.Properties.Name -contains 'stackTrace') { [string]$_.stackTrace }
+          }) -join [Environment]::NewLine
         })
     }
-    $testId = [string]$event.testID
+    $testId = "$batch/$($event.testID)"
     if (-not $testSuites.ContainsKey($testId)) {
       return
     }
@@ -98,13 +106,6 @@ try {
         Test = $testNames[$testId]
       })
     }
-  $lastExitCodeVariable = Get-Variable `
-    -Name LASTEXITCODE `
-    -ValueOnly `
-    -ErrorAction SilentlyContinue
-  if ($null -ne $lastExitCodeVariable) {
-    $runnerExitCode = [int]$lastExitCodeVariable
-  }
 } catch {
   $runnerFailed = $true
   [Console]::Error.WriteLine($_.Exception.Message)
@@ -149,6 +150,6 @@ Write-Output "Completed events: $completed"
 Write-Output "Failed events: $failed"
 Write-Output ("Wall seconds: {0:N2}" -f $wall.Elapsed.TotalSeconds)
 
-if ($runnerFailed -or $runnerExitCode -ne 0 -or $failed -ne 0) {
+if ($runnerFailed -or $failed -ne 0 -or $completed -eq 0) {
   exit 1
 }

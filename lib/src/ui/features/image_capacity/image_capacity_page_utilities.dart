@@ -159,7 +159,9 @@ mixin ImageCapacityPageUtilities<TConfig extends ImageCapacityPageConfig>
     if (settings.mode == ToolboxImageUpscaleMode.canvas) {
       parts.add(imageCapacityCanvasModeLabel(settings.canvasMode, context));
     } else if (settings.mode == ToolboxImageUpscaleMode.ratio) {
-      parts.add('${settings.scale.toStringAsFixed(1)}x');
+      parts.add(
+        '${settings.scale.toString().replaceFirst(RegExp(r'\.0$'), '')}x',
+      );
     } else {
       parts.add('${result.width}x${result.height}');
     }

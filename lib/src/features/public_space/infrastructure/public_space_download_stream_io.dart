@@ -84,12 +84,24 @@ final class ToolboxPublicSpaceDownloadStreamWriter {
 
   Future<ToolboxPublicSpaceDownloadStreamOutcome> write() async {
     _validateConfiguration();
+    final budget = deadline.difference(DateTime.now());
+    final clock = Stopwatch()..start();
+    Duration remaining() {
+      final left = budget - clock.elapsed;
+      if (left <= Duration.zero) {
+        throw _transportFailure('The public-space download timed out.');
+      }
+      return left;
+    }
+
+    remaining();
     final digestSink = PublicSpaceDigestSink();
     final digestInput = sha256.startChunkedConversion(digestSink);
     final writer = await output.open(mode: FileMode.append);
     var received = 0;
     try {
-      received = await _consume(writer, digestInput);
+      received = await _consume(writer, digestInput, remaining);
+      remaining();
       await writer.flush();
     } on TimeoutException catch (error, stackTrace) {
       Error.throwWithStackTrace(
@@ -112,6 +124,8 @@ final class ToolboxPublicSpaceDownloadStreamWriter {
     }
     cancellationToken.throwIfCancelled();
     final storedLength = await output.length();
+    remaining();
+    cancellationToken.throwIfCancelled();
     return _validatedOutcome(
       received: received,
       storedLength: storedLength,
@@ -122,6 +136,7 @@ final class ToolboxPublicSpaceDownloadStreamWriter {
   Future<int> _consume(
     RandomAccessFile writer,
     ByteConversionSink digestInput,
+    Duration Function() remaining,
   ) async {
     var received = 0;
     var events = 0;
@@ -132,40 +147,52 @@ final class ToolboxPublicSpaceDownloadStreamWriter {
       minimumBytesPerSecond: minimumBytesPerSecond,
       measurementWindow: throughputWindow,
     );
-    await for (final chunk in stream.timeout(idleTimeout)) {
-      cancellationToken.throwIfCancelled();
-      _ensureBeforeDeadline();
-      events += 1;
-      if (events > maximumEvents || chunk.length > maximumChunkBytes) {
-        throw _downloadLimitFailure('The response stream is too fragmented.');
-      }
-      if (chunk.isEmpty) {
-        consecutiveEmptyChunks += 1;
-        if (consecutiveEmptyChunks > maximumConsecutiveEmptyChunks) {
-          throw _invalidResponse('The response sent too many empty chunks.');
+    final iterator = StreamIterator(stream);
+    try {
+      while (true) {
+        final left = remaining();
+        if (!await iterator.moveNext().timeout(
+          left < idleTimeout ? left : idleTimeout,
+        )) {
+          break;
         }
-        continue;
-      }
-      consecutiveEmptyChunks = 0;
-      _validateNextLength(received, chunk.length);
-      await writer.writeFrom(chunk);
-      digestInput.add(chunk);
-      received += chunk.length;
-      if (throughput.isTooSlow(
-        receivedBytes: received,
-        elapsed: transferClock.elapsed,
-      )) {
-        // An observed foreground download can be stopped from its progress UI.
-        // Unattended streams retain the minimum rate as well as the hard deadline.
-        if (onProgress == null) {
-          throw _transportFailure('The response transfer rate was too low.');
+        final chunk = iterator.current;
+        cancellationToken.throwIfCancelled();
+        remaining();
+        events += 1;
+        if (events > maximumEvents || chunk.length > maximumChunkBytes) {
+          throw _downloadLimitFailure('The response stream is too fragmented.');
         }
-        _emitProgress(received);
+        if (chunk.isEmpty) {
+          consecutiveEmptyChunks += 1;
+          if (consecutiveEmptyChunks > maximumConsecutiveEmptyChunks) {
+            throw _invalidResponse('The response sent too many empty chunks.');
+          }
+          continue;
+        }
+        consecutiveEmptyChunks = 0;
+        _validateNextLength(received, chunk.length);
+        await writer.writeFrom(chunk);
+        digestInput.add(chunk);
+        received += chunk.length;
+        if (throughput.isTooSlow(
+          receivedBytes: received,
+          elapsed: transferClock.elapsed,
+        )) {
+          // An observed foreground download can be stopped from its progress UI.
+          // Unattended streams retain the minimum rate as well as the hard deadline.
+          if (onProgress == null) {
+            throw _transportFailure('The response transfer rate was too low.');
+          }
+          _emitProgress(received);
+        }
+        if (progressClock.elapsedMilliseconds >= 100) {
+          progressClock.reset();
+          _emitProgress(received);
+        }
       }
-      if (progressClock.elapsedMilliseconds >= 100) {
-        progressClock.reset();
-        _emitProgress(received);
-      }
+    } finally {
+      unawaited(iterator.cancel().catchError((Object _) {}));
     }
     return received;
   }
@@ -191,12 +218,6 @@ final class ToolboxPublicSpaceDownloadStreamWriter {
     final declared = expectedLength;
     if (declared != null && chunkLength > declared - received) {
       throw _invalidResponse('The response exceeded its declared length.');
-    }
-  }
-
-  void _ensureBeforeDeadline() {
-    if (!DateTime.now().isBefore(deadline)) {
-      throw _transportFailure('The public-space download timed out.');
     }
   }
 

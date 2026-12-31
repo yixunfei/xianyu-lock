@@ -57,10 +57,7 @@ mixin ContentMediaPageAudio<TConfig extends ContentMediaPageConfig>
       setState(() {
         contentMediaBusy = false;
         contentMediaError = null;
-        contentMediaStatusMessage = cryptoToolText(
-          context,
-          'toolbox.crypto.content_media.preview_audio_playing',
-        );
+        contentMediaStatusMessage = null;
       });
     } on ToolboxSecurityWorkCancelledException {
       await contentMediaStopAndReleaseAudioPreview(pendingPreview.handle);
@@ -154,7 +151,7 @@ mixin ContentMediaPageAudio<TConfig extends ContentMediaPageConfig>
   Future<void> contentMediaStopAudioPreview({required bool updateState}) async {
     final handle = contentMediaPreviewHandle;
     await contentMediaStopAndReleaseAudioPreview(handle);
-    if (!mounted) {
+    if (!mounted || contentMediaPreviewHandle != null) {
       return;
     }
     if (updateState) {

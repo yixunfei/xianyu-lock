@@ -436,10 +436,22 @@ mixin SteganographyPagePresentationShell<
       onMediaKindChanged: steganographySetMediaKind,
       onHashAlgorithmChanged: (value) =>
           setState(() => steganographyHashAlgorithm = value),
-      onEncryptionChanged: (value) =>
-          setState(() => steganographyEncryption = value),
-      onStrengthChanged: (value) =>
-          setState(() => steganographyStrength = value),
+      onEncryptionChanged: (value) {
+        if (steganographyEncryption == value) return;
+        setState(() {
+          steganographyClearResults();
+          steganographyClearFileResults();
+          steganographyEncryption = value;
+        });
+      },
+      onStrengthChanged: (value) {
+        if (steganographyStrength == value) return;
+        setState(() {
+          steganographyClearResults();
+          steganographyClearFileResults();
+          steganographyStrength = value;
+        });
+      },
     );
   }
 

@@ -89,8 +89,10 @@ final class AuthenticatorExtendedV1Account {
             authenticatorExtendedV1MaximumAccountNameUtf8Bytes ||
         (issuer == null ? 0 : utf8.encode(issuer!).length) >
             authenticatorExtendedV1MaximumIssuerUtf8Bytes ||
-        utf8.encode(group).length > authenticatorExtendedV1MaximumGroupUtf8Bytes ||
-        utf8.encode(iconKey).length > authenticatorExtendedV1MaximumIconKeyUtf8Bytes ||
+        utf8.encode(group).length >
+            authenticatorExtendedV1MaximumGroupUtf8Bytes ||
+        utf8.encode(iconKey).length >
+            authenticatorExtendedV1MaximumIconKeyUtf8Bytes ||
         digits < authenticatorExtendedV1MinimumDigits ||
         digits > authenticatorExtendedV1MaximumDigits ||
         updatedAt.isBefore(createdAt)) {
@@ -103,14 +105,18 @@ final class AuthenticatorExtendedV1Account {
             periodSeconds! < authenticatorExtendedV1MinimumTotpPeriodSeconds ||
             periodSeconds! > authenticatorExtendedV1MaximumTotpPeriodSeconds ||
             counter != null)) {
-      throw const FormatException('Extended Authenticator v1 TOTP metadata is invalid.');
+      throw const FormatException(
+        'Extended Authenticator v1 TOTP metadata is invalid.',
+      );
     }
     if (isHotp &&
         (counter == null ||
             counter! < 0 ||
             counter! > authenticatorExtendedV1MaximumHotpCounter ||
             periodSeconds != null)) {
-      throw const FormatException('Extended Authenticator v1 HOTP metadata is invalid.');
+      throw const FormatException(
+        'Extended Authenticator v1 HOTP metadata is invalid.',
+      );
     }
   }
 }

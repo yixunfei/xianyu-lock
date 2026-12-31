@@ -13,7 +13,18 @@ type Result<T = ()> = std::result::Result<T, Error>;
 struct Catalog {
     version: u32,
     records: Vec<Record>,
+    #[serde(default)]
+    history: Vec<Archived>,
     checksum: String,
+}
+
+// Only an authenticated accepted record may become a compact ownership claim.
+// The five fields are logical id, attempt, transport, artifact and business id.
+#[derive(Deserialize, PartialEq)]
+struct Archived(String, String, String, String, Option<String>);
+
+fn hex_digest(bytes: [u8; 32]) -> String {
+    format!("{:x}", sha2::digest::Output::<Sha256>::from(bytes))
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -94,6 +105,7 @@ pub(super) fn validate_replacement(previous: &[u8], next: &[u8]) -> Result {
     // Keep enough space for binding and terminal receipts before bytes leave
     // the process. Enforce the same reserve at the native publication boundary.
     let reserve = next
+        .records
         .iter()
         .filter(|record| record.status != "accepted")
         .count()
@@ -101,20 +113,39 @@ pub(super) fn validate_replacement(previous: &[u8], next: &[u8]) -> Result {
     if next_bytes > 16 * 1024 * 1024 - reserve {
         return Err(Error::CapacityExceeded);
     }
-    if next.len() < previous.len() || next.len() > previous.len() + 1 {
+    if !next.history.starts_with(&previous.history) {
         return Err(Error::Conflict);
     }
-    for old in &previous {
-        if !next
+    let mut newly_archived = next.history[previous.history.len()..].iter();
+    for old in &previous.records {
+        if next
+            .records
             .iter()
-            .any(|value| value.logical_operation_id == old.logical_operation_id)
+            .any(|r| r.logical_operation_id == old.logical_operation_id)
+        {
+            continue;
+        }
+        if old.status != "accepted" {
+            return Err(Error::Conflict);
+        }
+        let claim = newly_archived.next().ok_or(Error::Conflict)?;
+        let (artifact, business) = validate_record(old)?;
+        if claim.0 != old.logical_operation_id
+            || claim.1 != old.attempt_id
+            || Some(&claim.2) != old.transport_operation_id.as_ref()
+            || claim.3 != hex_digest(artifact)
+            || claim.4 != business.map(|value| URL_SAFE.encode(value))
         {
             return Err(Error::Conflict);
         }
     }
+    if newly_archived.next().is_some() {
+        return Err(Error::Conflict);
+    }
     let mut changes = 0;
-    for record in &next {
+    for record in &next.records {
         let old = previous
+            .records
             .iter()
             .find(|old| old.logical_operation_id == record.logical_operation_id);
         if old == Some(record) {
@@ -129,18 +160,26 @@ pub(super) fn validate_replacement(previous: &[u8], next: &[u8]) -> Result {
     Ok(())
 }
 
-fn parse(bytes: &[u8]) -> Result<Vec<Record>> {
+fn parse(bytes: &[u8]) -> Result<Catalog> {
     if bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Catalog {
+            version: 1,
+            records: vec![],
+            history: vec![],
+            checksum: String::new(),
+        });
     }
     if bytes.len() > 16 * 1024 * 1024 {
         return Err(Error::InvalidLength);
     }
     let catalog: Catalog = serde_json::from_slice(bytes).map_err(|_| Error::StorageCorrupt)?;
-    if catalog.version != 1 || catalog.records.iter().any(|r| r.version != 1) {
+    if catalog.version != (if catalog.history.is_empty() { 1 } else { 2 })
+        || catalog.records.iter().any(|r| r.version != 1)
+    {
         return Err(Error::UnsupportedVersion);
     }
     if catalog.records.len() > 64
+        || catalog.history.len() > 32768
         || catalog.checksum.len() != 64
         || !catalog.checksum.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -151,12 +190,33 @@ fn parse(bytes: &[u8]) -> Result<Vec<Record>> {
     let mut operations = HashSet::new();
     let mut artifacts = HashSet::new();
     let mut business = HashSet::new();
+    for Archived(id, attempt, op, artifact, origin) in &catalog.history {
+        if !safe_id(id)
+            || !safe_id(attempt)
+            || !safe_id(op)
+            || artifact.len() != 64
+            || !artifact
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || !ids.insert(id)
+            || !attempts.insert(attempt)
+            || !operations.insert(op)
+            || !artifacts.insert(artifact.clone())
+        {
+            return Err(Error::Conflict);
+        }
+        if let Some(value) = origin {
+            if decode(value, 80)?.len() != 80 || !business.insert(value.clone()) {
+                return Err(Error::Conflict);
+            }
+        }
+    }
     for record in &catalog.records {
         let (artifact, origin) = validate_record(record)?;
         if !ids.insert(&record.logical_operation_id)
             || !attempts.insert(&record.attempt_id)
-            || !artifacts.insert(artifact)
-            || origin.is_some_and(|id| !business.insert(id))
+            || !artifacts.insert(hex_digest(artifact))
+            || origin.is_some_and(|id| !business.insert(URL_SAFE.encode(id)))
             || record
                 .transport_operation_id
                 .as_ref()
@@ -165,7 +225,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Record>> {
             return Err(Error::Conflict);
         }
     }
-    Ok(catalog.records)
+    Ok(catalog)
 }
 
 fn validate_record(record: &Record) -> Result<([u8; 32], Option<[u8; 80]>)> {

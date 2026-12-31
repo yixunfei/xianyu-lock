@@ -89,6 +89,13 @@ final class ImageUpscalePreflightPolicy {
   static ImageUpscaleInspection inspectRequest(
     ToolboxImageUpscaleRequest request,
   ) {
+    if (request.mode == ToolboxImageUpscaleMode.canvas &&
+        request.canvasMode == ToolboxImageUpscaleCanvasMode.transparent &&
+        request.format != ToolboxImageUpscaleFormat.png) {
+      throw const ToolboxImageUpscaleException(
+        ToolboxImageUpscaleFailure.invalidTarget,
+      );
+    }
     final probe = _probeSource(request.sourceBytes);
     final candidates = _candidateSourceDimensions(request, probe.info);
     ToolboxImageUpscalePreflight? highest;

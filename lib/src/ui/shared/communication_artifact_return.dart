@@ -1,3 +1,5 @@
+import '../../i18n/app_i18n.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../features/secure_communication/communication_artifacts.dart';
@@ -50,11 +52,11 @@ class _ReturnState extends State<CommunicationArtifactReturn> {
     if (widget.onReturn == null || _artifact == null) {
       return const SizedBox.shrink();
     }
-    final chinese = Localizations.localeOf(context).languageCode == 'zh';
+    final i18n = AppI18n(Localizations.localeOf(context).languageCode);
     return OutlinedButton.icon(
       key: const ValueKey('communication_artifact_return'),
       icon: const Icon(Icons.reply_outlined),
-      label: Text(chinese ? '返回通信模块' : 'Return to communication'),
+      label: Text(i18n.t('toolbox.crypto.secure_communication.exchange.back')),
       onPressed: widget.enabled && !_returned
           ? () {
               if (_returned || !mounted) return;

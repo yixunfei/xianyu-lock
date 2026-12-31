@@ -518,6 +518,20 @@ void _registerMatchesRFC4226HOTPVectors(ToolboxCryptoExtraService service) {
 void _registerKeepsGeneratedOTPSecretsStrongButAcceptsLegacySecrets(
   ToolboxCryptoExtraService service,
 ) {
+  test('TOTP rejects every instant before the epoch and rolls over at 30s', () {
+    ToolboxCryptoOtpResult at(int micros) => service.totp(
+      secret: 'AA',
+      timestamp: DateTime.fromMicrosecondsSinceEpoch(micros),
+      periodSeconds: 30,
+      digits: 6,
+      algorithm: ToolboxCryptoOtpAlgorithm.sha1,
+    );
+    for (final micros in [-1, -1000, -1000000]) {
+      expect(() => at(micros), throwsArgumentError);
+    }
+    expect(at(0).counter, 0);
+    expect(at(30000000).counter, 1);
+  });
   test('keeps generated OTP secrets strong but accepts legacy secrets', () {
     expect(
       service.decodeBase32Secret(service.generateOtpSecret(bytes: 1)).length,

@@ -57,7 +57,8 @@ mixin ContentMediaPageStageOverview<TConfig extends ContentMediaPageConfig>
           ),
           const SizedBox(height: 10),
           _buildContentMediaStagePills(context, accent),
-          if (contentMediaStatusMessage != null ||
+          if (contentMediaPreviewPlaying ||
+              contentMediaStatusMessage != null ||
               contentMediaError != null) ...<Widget>[
             const SizedBox(height: 12),
             contentMediaBuildStatusBlock(context, accent),
@@ -169,7 +170,14 @@ mixin ContentMediaPageStageOverview<TConfig extends ContentMediaPageConfig>
             const SizedBox(height: 10),
           ],
           Text(
-            contentMediaError ?? contentMediaStatusMessage ?? '',
+            contentMediaError ??
+                contentMediaStatusMessage ??
+                (contentMediaPreviewPlaying
+                    ? cryptoToolText(
+                        context,
+                        'toolbox.crypto.content_media.preview_audio_playing',
+                      )
+                    : ''),
             style: theme.textTheme.bodySmall?.copyWith(
               color: isError
                   ? theme.colorScheme.error

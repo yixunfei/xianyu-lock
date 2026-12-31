@@ -42,7 +42,7 @@
 | 可复现密码派生 | Argon2id → HKDF → 强制 AES-256-GCM，再执行现有有序组合。支持主密码、系统认证随机因子、配置备份和独立密钥加密恢复包 | 必须备份配置。长输出不增加弱短口令的熵。Android/iOS/Windows 原生因子适配仍需真机验收。[协议与恢复说明](rust/src/password_derivation/README.md) |
 | 指纹密钥映射 | 通过系统验证导出原始密钥，或加入基础口令派生另一份密钥文件或密码 | 每份文件均为可直接使用的 32 字节明文密钥。跨设备复现需用原恢复包和独立恢复密钥重新绑定 |
 | 密钥与非对称工具 | ML-DSA-65 签名与验签，ECC 和 SM2 签名与收件人加密 | 密钥在原生核心生成，私钥使用口令保护导出 |
-| 密码与身份辅助 | 密码/口令生成、密钥文件、Shamir 秘密拆分与恢复、OTP/身份验证器 | 当前页面使用标准 V1 格式。扩展 V1 的导入和移动扫码仍未全部接入页面 |
+| 密码与身份辅助 | 密码/口令生成、密钥文件、Shamir 秘密拆分与恢复、OTP/身份验证器 | 当前页面使用标准 V1 格式。扩展 V1 导入尚未全部接入。当前版本不包含扫码组件，也不申请相机权限 |
 | 校验工具 | Hash、HMAC、文件摘要与流式大文件校验 | Hash 不能替代带密钥的认证。HMAC 校验双方须使用相同密钥 |
 | 媒体隐写 | 图片、WAV、JPEG 载体编码与解码，容量评估与失败处理 | JPEG 二次压缩可能破坏数据。鲁棒 MP4 仍为 Android 部分接入能力 |
 | 文本隐写 | 实验性 IRSC-Rewrite 中英文重写载体 | 不保证不可检测。需要匹配的资源版本及完整载体文本 |
@@ -176,7 +176,7 @@ Android 正式签名从本地 `android/key.properties` 或 `CVT_ANDROID_KEYSTORE
 
 ### 日常检查
 
-优先按修改范围执行有时限的小批次测试。
+优先按修改范围执行有时限的小批次测试。运行发布物料校验前，在独立的 Python 环境中执行 `python -m pip install --require-hashes --only-binary=:all: -r scripts/release-tools.txt` 安装锁定版本的工具。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run_test_suite.ps1 -Suite fast -Concurrency 2 -TimeoutSeconds 1800 -IdleTimeoutSeconds 300

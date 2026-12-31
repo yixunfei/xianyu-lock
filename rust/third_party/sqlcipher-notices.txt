@@ -90,7 +90,7 @@ Tom St Denis
 
 [/LICENSE #2]
 
-OpenSSL bindings (openssl-sys 0.9.118)
+OpenSSL bindings (openssl-sys 0.9.119)
 
 Copyright (c) 2014 Alex Crichton
 
@@ -118,7 +118,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-OpenSSL 4.0.4
+OpenSSL 4.1.1
 
 Apache License
                            Version 2.0, January 2004

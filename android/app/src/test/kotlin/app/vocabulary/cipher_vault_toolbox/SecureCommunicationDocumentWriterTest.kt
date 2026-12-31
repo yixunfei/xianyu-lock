@@ -11,6 +11,13 @@ import java.nio.file.Files
 import java.security.MessageDigest
 
 class SecureCommunicationDocumentWriterTest {
+    @Test fun acceptsDartRequestIds() {
+        assertTrue(SecureCommunicationDocumentPlugin.validRequestId("B8_ab-C9"))
+        assertTrue(SecureCommunicationDocumentPlugin.validRequestId("_".repeat(128)))
+        assertFalse(SecureCommunicationDocumentPlugin.validRequestId("A".repeat(129)))
+        assertFalse(SecureCommunicationDocumentPlugin.validRequestId("a/b"))
+    }
+
     @Test(timeout = 5000) fun actualFileReopensExactBytes() {
         val path = Files.createTempFile("communication-document-", ".cvtcomm")
         try {

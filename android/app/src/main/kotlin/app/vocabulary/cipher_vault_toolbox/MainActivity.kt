@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.content.Intent
 import android.util.Base64
 import android.view.MotionEvent
@@ -30,7 +31,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val clipboardSecureRandom = SecureRandom()
     private var clipboardCleanupGeneration = 0L
     private var pendingClipboardCleanup: Runnable? = null
-    private var pendingClipboardOwnershipId: String? = null
+    private var pendingClipboardExpiry: ClipboardExpiry? = null
     private var rejectObscuredTouchSequence = false
     private var forwardedTouchSequence = false
     private var pickerHostResumed = false
@@ -132,7 +133,12 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) secureSecretInputPlugin.retryPendingClipboardClear()
+        if (hasFocus) {
+            secureSecretInputPlugin.retryPendingClipboardClear()
+            if (pendingClipboardExpiry?.due(SystemClock.elapsedRealtime()) == true) {
+                pendingClipboardCleanup?.run()
+            }
+        }
         secureCommunicationLanPlugin.onWindowFocusChanged(hasFocus)
         secureCommunicationPlatformSecurityPlugin.onWindowFocusChanged(
             hasFocus,
@@ -613,7 +619,14 @@ class MainActivity : FlutterFragmentActivity() {
                 ownershipId = ownershipId
             )
         }
+        if (ownsCurrentClipboard == null) {
+            return clipboardClearResult(
+                status = STATUS_INDETERMINATE,
+                ownershipId = ownershipId
+            )
+        }
         if (!ownsCurrentClipboard) {
+            invalidatePendingClipboardCleanup(ownershipId)
             return clipboardClearResult(
                 status = STATUS_OWNERSHIP_MISMATCH,
                 ownershipId = ownershipId
@@ -692,43 +705,35 @@ class MainActivity : FlutterFragmentActivity() {
         cancelPendingClipboardCleanup()
         clipboardCleanupGeneration += 1
         val generation = clipboardCleanupGeneration
+        val delay = ttlSeconds * 1000L
+        val expiry = ClipboardExpiry(ownershipId, SystemClock.elapsedRealtime() + delay)
         val cleanup = Runnable {
-            if (generation != clipboardCleanupGeneration) {
-                return@Runnable
+            if (generation != clipboardCleanupGeneration) return@Runnable
+            val task = pendingClipboardCleanup ?: return@Runnable
+            clipboardHandler.removeCallbacks(task)
+            val retry = expiry.nextDelay(SystemClock.elapsedRealtime(), hasWindowFocus()) {
+                try {
+                    val owned = clipboardDescriptionHasOwnership(clipboard, ownershipId)
+                    if (owned == true) clearPrimaryClipboardWithoutReading(clipboard)
+                    owned
+                } catch (_: Exception) {
+                    null
+                }
             }
-            try {
-                if (clipboardDescriptionHasOwnership(clipboard, ownershipId)) {
-                    clearPrimaryClipboardWithoutReading(clipboard)
-                }
-            } catch (_: Exception) {
-                // Expiry is best-effort. Ownership is never inferred by reading
-                // clipboard items, even if Android denies the clear operation.
-            } finally {
-                if (generation == clipboardCleanupGeneration) {
-                    pendingClipboardCleanup = null
-                    pendingClipboardOwnershipId = null
-                }
+            if (generation != clipboardCleanupGeneration) return@Runnable
+            if (retry == null || !clipboardHandler.postDelayed(task, retry)) {
+                invalidatePendingClipboardCleanup(ownershipId)
             }
         }
         pendingClipboardCleanup = cleanup
-        pendingClipboardOwnershipId = ownershipId
-        return try {
-            val accepted = clipboardHandler.postDelayed(
-                cleanup,
-                ttlSeconds * 1000L
-            )
-            if (!accepted && generation == clipboardCleanupGeneration) {
-                pendingClipboardCleanup = null
-                pendingClipboardOwnershipId = null
-            }
-            accepted
+        pendingClipboardExpiry = expiry
+        val accepted = try {
+            clipboardHandler.postDelayed(cleanup, delay)
         } catch (_: Exception) {
-            if (generation == clipboardCleanupGeneration) {
-                pendingClipboardCleanup = null
-                pendingClipboardOwnershipId = null
-            }
             false
         }
+        if (!accepted) invalidatePendingClipboardCleanup(ownershipId)
+        return accepted
     }
 
     private fun scheduleIndeterminateClipboardQuarantine(
@@ -737,7 +742,7 @@ class MainActivity : FlutterFragmentActivity() {
     ): Boolean {
         val cleanup = Runnable {
             try {
-                if (clipboardDescriptionHasOwnership(clipboard, ownershipId)) {
+                if (clipboardDescriptionHasOwnership(clipboard, ownershipId) == true) {
                     clearPrimaryClipboardWithoutReading(clipboard)
                 }
             } catch (_: Exception) {
@@ -758,11 +763,11 @@ class MainActivity : FlutterFragmentActivity() {
     private fun clipboardDescriptionHasOwnership(
         clipboard: ClipboardManager,
         ownershipId: String
-    ): Boolean {
+    ): Boolean? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false
         }
-        val description = clipboard.primaryClipDescription ?: return false
+        val description = clipboard.primaryClipDescription ?: return null
         val labelMatches =
             description.label?.toString() == clipboardOwnershipLabel(ownershipId)
         val extraMatches =
@@ -779,7 +784,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun invalidatePendingClipboardCleanup(ownershipId: String) {
-        if (pendingClipboardOwnershipId == ownershipId) {
+        if (pendingClipboardExpiry?.owner == ownershipId) {
             cancelPendingClipboardCleanup()
             clipboardCleanupGeneration += 1
         }
@@ -788,7 +793,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun cancelPendingClipboardCleanup() {
         pendingClipboardCleanup?.let(clipboardHandler::removeCallbacks)
         pendingClipboardCleanup = null
-        pendingClipboardOwnershipId = null
+        pendingClipboardExpiry = null
     }
 
     private fun isValidRequestId(requestId: String): Boolean {

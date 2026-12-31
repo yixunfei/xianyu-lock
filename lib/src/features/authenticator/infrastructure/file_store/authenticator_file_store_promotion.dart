@@ -16,6 +16,8 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
     required ToolboxAuthenticatorRepositoryFileVersion expectedCandidate,
     required ToolboxAuthenticatorRepositoryFileAuthenticator authenticator,
     required bool userAuthorized,
+    bool requireMissingTarget = false,
+    bool Function()? isCurrent,
   }) async {
     authFileValidateConfiguration();
     if (!userAuthorized ||
@@ -39,11 +41,22 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
         expectedCandidate,
         authenticator,
       );
-      await authFileDisplacePromotionTarget(state);
+      if (requireMissingTarget) {
+        if (await FileSystemEntity.type(target.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          throw const ToolboxAuthenticatorRepositoryFileStoreException(
+            ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+            'Authenticator repository was restored concurrently.',
+          );
+        }
+      } else {
+        await authFileDisplacePromotionTarget(state);
+      }
       final promotedVersion = await authFileCommitPromotion(
         state,
         expectedCandidate,
         authenticator,
+        isCurrent,
       );
       return ToolboxAuthenticatorRepositoryFileWriteResult(
         version: promotedVersion,
@@ -120,13 +133,14 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
       reservedLengths: <int>[state.previousVersion!.length],
     );
     state.displacedTarget = await authFileNewSidecar(state.target, 'failed');
-    await state.target.rename(state.displacedTarget!.path);
+    authFileMoveToVacantPath(state.target, state.displacedTarget!);
   }
 
   Future<ToolboxAuthenticatorRepositoryFileVersion> authFileCommitPromotion(
     AuthenticatorPromotionState state,
     ToolboxAuthenticatorRepositoryFileVersion expectedCandidate,
     ToolboxAuthenticatorRepositoryFileAuthenticator authenticator,
+    bool Function()? isCurrent,
   ) async {
     if (await state.target.exists()) {
       throw const ToolboxAuthenticatorRepositoryFileStoreException(
@@ -141,7 +155,13 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
         'Authenticator recovery candidate changed before final rename.',
       );
     }
-    await state.candidate.rename(state.target.path);
+    if (isCurrent?.call() == false) {
+      throw const ToolboxAuthenticatorRepositoryFileStoreException(
+        ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+        'Authenticator recovery is no longer authorized.',
+      );
+    }
+    authFileMoveToVacantPath(state.candidate, state.target);
     state.candidateMoved = true;
     await authFileFlush(state.target);
     final committed = await authFileReadSnapshot(state.target);
@@ -171,9 +191,9 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
       try {
         if (await state.candidate.exists()) {
           final failed = await authFileNewSidecar(state.target, 'failed');
-          await state.target.rename(failed.path);
+          authFileMoveToVacantPath(state.target, failed);
         } else {
-          await state.target.rename(state.candidate.path);
+          authFileMoveToVacantPath(state.target, state.candidate);
         }
       } on Object {
         // Preserve every remaining file for explicit manual recovery.
@@ -184,7 +204,7 @@ mixin AuthenticatorFileStorePromotion on AuthenticatorFileStoreWrite {
         await displaced.exists() &&
         !await state.target.exists()) {
       try {
-        await displaced.rename(state.target.path);
+        authFileMoveToVacantPath(displaced, state.target);
         await authFileFlush(state.target);
       } on Object {
         // The displaced target remains as a recovery candidate.

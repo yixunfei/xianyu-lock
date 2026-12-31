@@ -45,6 +45,7 @@ final class AttachmentRoutes {
         size is! int ||
         size < 1 ||
         size > 262088 ||
+        (length > size && size < 64 * 1024) ||
         routes is! List ||
         routes.isEmpty ||
         routes.length > 4096 ||

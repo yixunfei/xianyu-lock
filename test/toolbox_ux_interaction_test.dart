@@ -190,6 +190,13 @@ void _registerHomeTests() {
         reason: task.key,
       );
     }
+    await t.enterText(k('tool_search_field'), '2FA');
+    await t.pumpAndSettle();
+    final field = t.widget<TextField>(k('tool_search_field'));
+    field.onChanged!('2FAx');
+    field.onSubmitted!('2FAx');
+    await t.pumpAndSettle();
+    expect(k('tool_search_field'), findsOneWidget);
     await t.enterText(k('tool_search_field'), 'not-a-module');
     await t.pumpAndSettle();
     expect(find.widgetWithText(ActionChip, '解密文件'), findsOneWidget);

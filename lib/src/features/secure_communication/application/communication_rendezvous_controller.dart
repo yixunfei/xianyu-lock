@@ -29,11 +29,13 @@ final class CommunicationRendezvousController {
     required this.port,
     required this.revalidate,
     required this.isCurrent,
+    this.onRoomCleared,
   });
 
   final CommunicationRendezvousPort port;
   final Future<void> Function() revalidate;
   final bool Function() isCurrent;
+  final void Function()? onRoomCleared;
   CommunicationRendezvousRoom? _room;
   Uint8List? _peerOffer;
   Timer? _expiry;
@@ -201,6 +203,7 @@ final class CommunicationRendezvousController {
     wipeSensitiveListBestEffort(_peerOffer);
     _peerOffer = null;
     _phase = CommunicationRendezvousPhase.idle;
+    if (!_disposed && room != null) onRoomCleared?.call();
     return room;
   }
 

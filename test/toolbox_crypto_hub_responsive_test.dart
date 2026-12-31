@@ -4,6 +4,7 @@ import 'package:cipher_vault_toolbox/src/ui/features/crypto_security_hub/hub_qui
 import 'package:cipher_vault_toolbox/src/ui/features/crypto_security_hub/hub_sections.dart';
 import 'package:cipher_vault_toolbox/src/ui/shared/crypto_tool_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:cipher_vault_toolbox/src/ui/features/crypto_security_hub/crypto_security_hub_view.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,6 +12,39 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(AppI18nCatalog.loadFromAssets);
 
+  testWidgets('a short quick module sheet scrolls past the heading', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(480, 240);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(480, 240),
+              textScaler: TextScaler.linear(2),
+            ),
+            child: HubAddQuickModuleSheet(
+              modules: _modules,
+              onAdd: (id) async {
+                selected = id;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ListTile).last);
+    expect(selected, _modules.last.id);
+  });
   _registerQuickAccessResponsiveTests();
   _registerPanelDescriptionResponsiveTest();
   _registerModuleDescriptionResponsiveTest();

@@ -39,22 +39,21 @@ final class NativeDenseTextService implements DenseTextService {
       encoding,
       options,
     );
-    // Restrict isolate work to the public carrier codec. Credential-bound
-    // CVTENC01 calls use the same owning-isolate policy as text encryption.
+    // The caller owns the duplicated handle until the worker has exited.
+    // No password bytes or finalizer ownership are transferred.
     if (!operation.needsCredential) return compute(_transformPublic, request);
     final lease = credential!.duplicate();
     try {
       if (operation.extracts) {
-        final decoded = await compute(DenseTextCodec.decode, input);
-        return _extract(request, lease, decoded);
+        return await compute(_openProtected, (request, lease));
       }
       final plaintext = utf8.encode(input);
       try {
-        final envelope = DenseTextEnvelope.seal(
+        final envelope = await compute(_sealProtected, (
           plaintext,
           lease,
-          options: options,
-        );
+          options,
+        ));
         final publicRequest = _DenseTextRequest(
           operation,
           '',
@@ -82,6 +81,24 @@ final class NativeDenseTextService implements DenseTextService {
     } finally {
       lease.dispose();
     }
+  }
+}
+
+DenseTextResult _openProtected(
+  (_DenseTextRequest, CryptoNativeCredentialHandle) input,
+) {
+  final (request, lease) = input;
+  return _extract(request, lease, DenseTextCodec.decode(request.input));
+}
+
+Uint8List _sealProtected(
+  (Uint8List, CryptoNativeCredentialHandle, DenseTextCryptoOptions) input,
+) {
+  final (bytes, lease, options) = input;
+  try {
+    return DenseTextEnvelope.seal(bytes, lease, options: options);
+  } finally {
+    wipeSensitiveBytes(bytes);
   }
 }
 

@@ -42,7 +42,7 @@ See the [full guide](USER_GUIDE.en.md) for input settings, moving devices and tr
 | Deterministic password derivation | Argon2id → HKDF → mandatory AES-256-GCM, followed by existing ordered cascades. Optional master password and system-protected random factor, profile backup and independently keyed recovery | Preserve the profile. Long output does not add entropy to a weak phrase. Android/iOS/Windows factor adapters still require real-device acceptance. [protocol and recovery guide](rust/src/password_derivation/README.md) |
 | Fingerprint key mapping | Export an original key after system verification, or add a passphrase to derive a separate key file or password | Each file is an unencrypted 32-byte key. Moving to a new device requires the original recovery package and separate recovery key. |
 | Keys and asymmetric tools | ML-DSA-65 signing and verification, ECC and SM2 signatures and recipient encryption | Protect exported private keys separately |
-| Secret and identity helpers | Password/passphrase generation, key files, Shamir splitting/recovery, OTP/authenticator | The current screen uses standard V1. Extended V1 import and mobile scanning are only partially integrated |
+| Secret and identity helpers | Password/passphrase generation, key files, Shamir splitting/recovery, OTP/authenticator | The current screen uses standard V1. Extended V1 import is partially integrated. This release omits the scanner and does not request camera access |
 | Integrity tools | Hash, HMAC, file digests, streaming large-file verification | A hash is not keyed authentication. HMAC requires the same key on both sides |
 | Media steganography | Image, WAV, and JPEG carriers, capacity checks, encoding/decoding, failure handling | JPEG recompression can destroy data. Robust MP4 remains partially integrated on Android |
 | Text steganography | Experimental IRSC-Rewrite with Chinese and English rewrite carriers | No undetectability guarantee. Resource versions must match and carrier text must remain intact |
@@ -174,7 +174,7 @@ Android release signing reads local `android/key.properties` or the `CVT_ANDROID
 
 The [transfer test](integration_test/recovery_transfer_test.dart) uses synthetic data and two independent directories by default. It checks native import, reopening, record access and both mapping outputs. Two x86_64 Android emulators verified the V1 transfer from API 37 to API 36. After removing the transfer copy, the receiving device could read the original record and reproduce both mapping outputs. Biometric authorization needs a separate hardware test.
 
-Prefer bounded batches scoped to the change:
+Prefer bounded batches scoped to the change. Before validating release inventories, install the pinned tools in an isolated Python environment with `python -m pip install --require-hashes --only-binary=:all: -r scripts/release-tools.txt`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run_test_suite.ps1 -Suite fast -Concurrency 2 -TimeoutSeconds 1800 -IdleTimeoutSeconds 300

@@ -1,3 +1,4 @@
+import '../../../services/picker_cache_copy.dart';
 import 'content_media_page_base.dart';
 import 'content_media_page_dependencies.dart';
 
@@ -73,17 +74,12 @@ mixin ContentMediaPageIngress<TConfig extends ContentMediaPageConfig>
     if (testingPicker != null) {
       return testingPicker(encodedMedia);
     }
-    final picked = await FilePicker.pickFiles(
-      lockParentWindow: true,
-      allowMultiple: false,
+    return pickScopedPlatformFiles(
       type: encodedMedia ? FileType.custom : FileType.any,
       allowedExtensions: encodedMedia
           ? const <String>['png', 'wav', 'wave']
           : null,
-      withData: false,
-      withReadStream: true,
     );
-    return picked?.files;
   }
 
   Future<ContentMediaPickerMaterialization?> _materializeContentMediaFile({

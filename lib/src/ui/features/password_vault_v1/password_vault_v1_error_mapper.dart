@@ -47,6 +47,8 @@ final class PasswordVaultV1ErrorMapper {
     ToolboxSecureSecretActionResult result,
   ) {
     final messageKey = switch (result.status) {
+      ToolboxSecureSecretActionStatus.clipboardUnconfirmed =>
+        'toolbox.crypto.clipboard.cleanup_unconfirmed',
       ToolboxSecureSecretActionStatus.busy =>
         'toolbox.crypto.password_vault.v1_native_action_busy',
       ToolboxSecureSecretActionStatus.unavailable =>

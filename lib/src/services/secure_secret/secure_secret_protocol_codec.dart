@@ -103,6 +103,8 @@ ToolboxSecureSecretActionResult decodeSecureSecretActionResult(Object? value) {
   return ToolboxSecureSecretActionResult(
     status: switch (status) {
       'completed' => ToolboxSecureSecretActionStatus.completed,
+      'clipboardUnconfirmed' =>
+        ToolboxSecureSecretActionStatus.clipboardUnconfirmed,
       'cancelled' => ToolboxSecureSecretActionStatus.cancelled,
       'busy' => ToolboxSecureSecretActionStatus.busy,
       'unavailable' => ToolboxSecureSecretActionStatus.unavailable,

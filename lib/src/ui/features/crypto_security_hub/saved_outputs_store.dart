@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'dart:math';
+
+import '../../../core/io/selected_file_commit.dart';
+
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
@@ -118,8 +122,24 @@ final class SavedOutputsStore {
 
   Future<void> delete(SavedOutput item, bool Function() current) async {
     final file = await _validated(item, current);
-    if (!current()) throw const FileSystemException();
-    await file.delete();
+    void checkpoint() {
+      if (!current()) throw const FileSystemException();
+    }
+
+    final selection = await SelectedFileCommit.capture(
+      file,
+      checkpoint: checkpoint,
+    );
+    await _validated(item, current);
+    final random = Random.secure();
+    final suffix = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    await selection.deleteVersion(
+      File(path.join(file.parent.path, 'Recovered-$suffix')),
+      checkpoint,
+    );
   }
 
   Future<Uint8List> readForBytePicker(

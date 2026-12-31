@@ -142,12 +142,27 @@ mixin FileCryptoPageOutputExport<TConfig extends FileCryptoPageConfig>
     if (!fileCryptoIsOperationCurrent(operationEpoch)) {
       return null;
     }
-    final savedPath = await fileCryptoExportTemporaryOutputAdmitted(
-      sourcePath: outputPath,
-      targetPath: targetResult.path!,
-      expectedSha256: snapshot.sha256,
-      normalizePrivateTimestamps: snapshot.privateExport,
-    );
+    var target = targetResult.path!;
+    late final String savedPath;
+    for (var attempt = 0; ; attempt++) {
+      if (!fileCryptoIsOperationCurrent(operationEpoch)) return null;
+      try {
+        savedPath = await fileCryptoExportTemporaryOutputAdmitted(
+          sourcePath: outputPath,
+          targetPath: target,
+          allowReplacement: !targetResult.automatic,
+          expectedSha256: snapshot.sha256,
+          normalizePrivateTimestamps: snapshot.privateExport,
+        );
+        break;
+      } on PathExistsException {
+        if (!targetResult.automatic || attempt >= 7) rethrow;
+        target = (await unusedCryptoExportTarget(
+          File(target).parent,
+          safeFileName,
+        )).path;
+      }
+    }
     return _FileCryptoExportOutcome(
       operationEpoch: operationEpoch,
       savedPath: savedPath,

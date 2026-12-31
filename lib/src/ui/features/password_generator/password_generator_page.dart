@@ -1056,7 +1056,7 @@ extension _PasswordGeneratorOperations on _PasswordGeneratorPageState {
             context,
             'toolbox.crypto.common.sensitive_clipboard_copied',
             params: <String, Object?>{
-              'seconds': sensitiveClipboardClearSeconds.toString(),
+              'seconds': _clipboardClearer.lastCopySeconds.toString(),
             },
           ),
         ),

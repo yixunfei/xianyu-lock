@@ -34,7 +34,9 @@ void main() {
       );
 
       expect(first.seed.disposed, isTrue);
-      coordinator.onLifecycleChanged(AuthenticatorExtendedV1ImportLifecycle.paused);
+      coordinator.onLifecycleChanged(
+        AuthenticatorExtendedV1ImportLifecycle.paused,
+      );
       expect(second.seed.disposed, isTrue);
       expect(coordinator.active, isNull);
     },
@@ -50,7 +52,9 @@ void main() {
       workspaceId: 'workspace',
       operationEpoch: 4,
     );
-    staging.setReview(const AuthenticatorExtendedV1ImportReview(accepted: true));
+    staging.setReview(
+      const AuthenticatorExtendedV1ImportReview(accepted: true),
+    );
     final workspace = _FakeWorkspace();
     final useCase = AuthenticatorExtendedV1ImportUseCase(
       workspace: workspace,
@@ -120,10 +124,12 @@ final class _FakeWorkspace implements AuthenticatorExtendedV1WorkspacePort {
   bool get isClosed => closed;
 
   @override
-  AuthenticatorExtendedV1TrustState get trust => AuthenticatorExtendedV1TrustState.trusted;
+  AuthenticatorExtendedV1TrustState get trust =>
+      AuthenticatorExtendedV1TrustState.trusted;
 
   @override
-  List<AuthenticatorExtendedV1Account> get accounts => const <AuthenticatorExtendedV1Account>[];
+  List<AuthenticatorExtendedV1Account> get accounts =>
+      const <AuthenticatorExtendedV1Account>[];
 
   @override
   Future<AuthenticatorExtendedV1Account> importAccount({

@@ -234,7 +234,10 @@ mixin AuthenticatorFileStoreRecoveryInspection
   }
 
   Future<ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope>
-  inspectRecoverySidecarPurgeScope({required File file}) async {
+  inspectRecoverySidecarPurgeScope({
+    required File file,
+    bool historyOnly = false,
+  }) async {
     authFileValidateConfiguration();
     if (!await file.parent.exists()) {
       throw const ToolboxAuthenticatorRepositoryFileStoreException(
@@ -249,7 +252,10 @@ mixin AuthenticatorFileStoreRecoveryInspection
       targetLock = await authFileOpenLock(file);
       await authFileAcquireLock(targetLock);
       final targetVersion = await authFileReadVersion(file);
-      final sidecars = await authFileInspectCanonicalSidecarsForPurge(file);
+      final sidecars = await authFileInspectCanonicalSidecarsForPurge(
+        file,
+        historyTarget: historyOnly ? targetVersion : null,
+      );
       return authFileBuildPurgeScope(
         target: file,
         targetVersion: targetVersion,

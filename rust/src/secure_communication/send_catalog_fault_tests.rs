@@ -42,6 +42,34 @@ fn native_catalog_record_limit_preserves_pending_and_allows_terminal_receipts() 
         assert!(
             send_catalog_policy::validate_replacement(&before, &catalog(records.clone())).is_ok()
         );
+        let settled = catalog(records.clone());
+        let capsule = base64::Engine::decode(
+            &base64::engine::general_purpose::URL_SAFE,
+            records[0]["capsule"].as_str().unwrap(),
+        )
+        .unwrap();
+        let artifact: serde_json::Value = serde_json::from_slice(&capsule).unwrap();
+        let canonical = format!(
+            r#"{{"version":1,"kind":"invitation","generation":{},"senderRole":1,"slot":0,"ciphertext":{}}}"#,
+            artifact["generation"], artifact["ciphertext"]
+        );
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+        let mut compact = records[1..].to_vec();
+        compact.push(record("invitation", 65));
+        let mut next = json!({"version":2,"checksum":"0".repeat(64),"records":compact,
+          "history":[["logical-0","attempt-0","transport-0",digest,null]]});
+        let valid = serde_json::to_vec(&next).unwrap();
+        assert!(send_catalog_policy::validate_replacement(&settled, &valid).is_ok());
+        assert!(send_catalog_policy::validate_replacement(&before, &valid).is_err());
+        next["history"][0][1] = json!("different");
+        assert!(
+            send_catalog_policy::validate_replacement(
+                &settled,
+                &serde_json::to_vec(&next).unwrap()
+            )
+            .is_err()
+        );
         records.push(record("invitation", 65));
         assert!(send_catalog_policy::validate_replacement(&before, &catalog(records)).is_err());
     });

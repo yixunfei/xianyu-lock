@@ -35,6 +35,42 @@ void main() {
     }
   });
 
+  test(
+    'early native cancellation releases the materialization deadline',
+    () async {
+      final timers = <Timer>[];
+      _messenger.setMockMethodCallHandler(
+        _channel,
+        (call) async => _response(
+          requestId: (call.arguments as Map)['requestId'] as int,
+          status: 'cancelled',
+        ),
+      );
+      await runZoned(
+        () async {
+          await expectLater(
+            FileCryptoAndroidContentUriMaterializer(channel: _channel)
+                .materialize(
+                  uri: 'content://cloud.provider/document/42',
+                  declaredBytes: 3,
+                  maximumBytes: 1024,
+                  isCancelled: () => false,
+                  whenCancelled: Completer<void>().future,
+                ),
+            throwsA(isA<ToolboxSecurityWorkCancelledException>()),
+          );
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration == const Duration(minutes: 2)) timers.add(timer);
+            return timer;
+          },
+        ),
+      );
+      expect(timers.where((timer) => timer.isActive), isEmpty);
+    },
+  );
   _registerContentUriMaterializationTest();
   _registerContentUriCancellationTest();
   _registerContentUriDeadlineTests();

@@ -7,7 +7,7 @@ abstract final class SecureClipboardResourcePolicy {
     required int maximumUtf8Bytes,
   }) {
     if (ttl <= Duration.zero ||
-        ttl.inMilliseconds % Duration.millisecondsPerSecond != 0 ||
+        ttl.inMicroseconds % Duration.microsecondsPerSecond != 0 ||
         ttl.inSeconds > toolboxSecureClipboardMaximumTtlSeconds) {
       throw const ToolboxSecureClipboardException(
         ToolboxSecureClipboardErrorCode.invalidTtl,

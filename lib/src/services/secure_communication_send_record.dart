@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -433,11 +434,91 @@ abstract interface class SecureCommunicationSendRecordStore {
   Future<void> write(SecureCommunicationSendRecord record);
 }
 
+/// The list exposes recoverable and recent sends. Accepted envelopes retired
+/// from that list retain their ownership claims in the same CAS snapshot.
+final class SendRecordSnapshot
+    extends UnmodifiableListView<SecureCommunicationSendRecord> {
+  SendRecordSnapshot(
+    List<SecureCommunicationSendRecord> records,
+    List<ArchivedSend> retired,
+  ) : history = List.unmodifiable(retired),
+      super(List.of(records));
+
+  final List<ArchivedSend> history;
+  static List<ArchivedSend> historyOf(
+    List<SecureCommunicationSendRecord> records,
+  ) => records is SendRecordSnapshot ? records.history : const [];
+}
+
+final class ArchivedSend {
+  const ArchivedSend._(
+    this.id,
+    this.attempt,
+    this.transport,
+    this.artifact,
+    this.business,
+  );
+  final String id, attempt, transport, artifact;
+  final String? business;
+
+  factory ArchivedSend.accepted(SecureCommunicationSendRecord record) {
+    if (record.status != SecureCommunicationSendRecordStatus.accepted ||
+        record.receipt == null) {
+      throw StateError('Unsettled send cannot be archived.');
+    }
+    return ArchivedSend._(
+      record.logicalOperationId,
+      record.attemptId,
+      record.receipt!.operationId,
+      record.artifactDigest,
+      record.nativeOrigin?.businessId,
+    );
+  }
+
+  factory ArchivedSend.fromJson(Object? value) {
+    if (value case [
+      String id,
+      String attempt,
+      String transport,
+      String artifact,
+      String? business,
+    ]) {
+      if ([
+            id,
+            attempt,
+            transport,
+          ].every((s) => s.isNotEmpty && s.length <= 128) &&
+          RegExp(r'^[a-f0-9]{64}$').hasMatch(artifact) &&
+          (business == null ||
+              (business.length == 108 &&
+                  base64Url.decode(business).length == 80))) {
+        return ArchivedSend._(id, attempt, transport, artifact, business);
+      }
+    }
+    throw const FormatException('Invalid archived send.');
+  }
+
+  List<String?> toJson() => [id, attempt, transport, artifact, business];
+}
+
 /// Shared transition validation for persistent and in-memory stores.
 List<SecureCommunicationSendRecord> updateCommunicationSendRecords(
   List<SecureCommunicationSendRecord> records,
   SecureCommunicationSendRecord next,
 ) {
+  final history = SendRecordSnapshot.historyOf(records);
+  for (final prior in history) {
+    if (prior.id == next.logicalOperationId ||
+        prior.artifact == next.artifactDigest ||
+        (prior.business != null &&
+            prior.business == next.nativeOrigin?.businessId)) {
+      throw const SecureCommunicationDuplicateSendException();
+    }
+    if (prior.attempt == next.attemptId ||
+        prior.transport == next.transportOperationId) {
+      throw StateError('Send identity is already owned.');
+    }
+  }
   final index = records.indexWhere(
     (value) => value.logicalOperationId == next.logicalOperationId,
   );
@@ -489,11 +570,11 @@ List<SecureCommunicationSendRecord> updateCommunicationSendRecords(
           next.selection.explicitUserChoice) {
     throw StateError('Send record owner changed.');
   }
-  return [
+  return SendRecordSnapshot([
     for (final value in records)
       if (value.logicalOperationId != next.logicalOperationId) value,
     next,
-  ];
+  ], history);
 }
 
 /// A fresh logical operation cannot bypass an existing envelope's barrier.

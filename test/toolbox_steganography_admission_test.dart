@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 import 'support/native_credential_test_support.dart';
+import 'support/steganography_ima_adpcm_wav_test_support.dart';
+import 'support/steganography_wav_container_test_support.dart';
 
 const int _mib = 1024 * 1024;
 
@@ -63,6 +65,54 @@ void _expectIdle(ToolboxSecurityWorkAdmissionController controller) {
 }
 
 void main() {
+  test('WAV admission accounts for decoded PCM before copying or decoding', () {
+    final controller = _controller();
+    ToolboxSecurityWorkSpec estimate(
+      Uint8List source,
+      StegoSecurityWorkStage stage,
+    ) => buildStegoWorkSpecForTesting(
+      operationId: 'wav-preflight',
+      stage: stage,
+      inputBytes: 0,
+      carrierBytes: source.length,
+      carrierSource: source,
+    );
+    final small = steganographyTestMakeImaAdpcmWav(
+      channels: 1,
+      sampleRate: 44100,
+      sampleFrames: 505,
+    ).bytes;
+    final pcm = steganographyTestMakePcmWav(
+      bitsPerSample: 16,
+      sampleFrames: 6000,
+    );
+    // Only populate the descriptor. A full decode would allocate 413,696,044 bytes.
+    const dataBytes = 100 * _mib;
+    final large = Uint8List(60 + dataBytes)..setRange(0, 60, small);
+    ByteData.sublistView(large)
+      ..setUint32(4, large.length - 8, Endian.little)
+      ..setUint32(48, 409600 * 505, Endian.little)
+      ..setUint32(56, dataBytes, Endian.little);
+    for (final stage in [
+      StegoSecurityWorkStage.capacityCarrier,
+      StegoSecurityWorkStage.transformCarrier,
+    ]) {
+      validateStegoPermanentFitForTesting(controller, [
+        estimate(small, stage),
+        estimate(pcm, stage),
+      ]);
+      final spec = estimate(large, stage);
+      expect(
+        spec.estimatedAdditionalPeakBytes,
+        greaterThan(413696044 + 2 * large.length),
+      );
+      expect(
+        () => validateStegoPermanentFitForTesting(controller, [spec]),
+        throwsA(isA<ToolboxSecurityWorkResourceLimitException>()),
+      );
+    }
+  });
+
   group('Stego staged KDF boundaries', () {
     _registerSingleWriteRevealRunsOneScryptInEachPreparedKDFStageOnly();
 

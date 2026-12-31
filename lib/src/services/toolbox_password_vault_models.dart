@@ -1,4 +1,4 @@
-enum ToolboxPasswordVaultStrength { enhanced, extreme }
+enum ToolboxPasswordVaultStrength { standard, enhanced, extreme }
 
 /// Non-secret bounds shared by catalog and settings surfaces.
 class ToolboxPasswordVaultPolicy {

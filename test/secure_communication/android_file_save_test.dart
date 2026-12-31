@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -102,8 +101,57 @@ void main() {
       },
     );
   }
+  _selectionFailures(messenger);
   _selectionBoundary(messenger);
   _writeTimeout(messenger);
+}
+
+void _selectionFailures(TestDefaultBinaryMessenger messenger) {
+  test(
+    'an occupied picker gate reports busy before native selection',
+    () async {
+      final gate = ToolboxPickerInteractionGate()..tryAcquire();
+      addTearDown(gate.release);
+      final coordinator = ToolboxPickerInteractionCoordinator(gate: gate);
+      addTearDown(coordinator.dispose);
+      final operation = SecureCommunicationAndroidFileSave(
+        coordinator: coordinator,
+        kind: 'message',
+      );
+      await expectLater(
+        operation.save(channelArtifact().encode(), isCurrent: () => true),
+        throwsA(DocumentSelectionFailure.busy),
+      );
+      expect(gate.hasActiveOperation, isTrue);
+    },
+  );
+  for (final failure in [
+    DocumentSelectionFailure.busy,
+    DocumentSelectionFailure.invalid,
+  ]) {
+    test('SAF picker reports $failure without claiming a write', () async {
+      final coordinator = ToolboxPickerInteractionCoordinator();
+      addTearDown(coordinator.dispose);
+      messenger.setMockMethodCallHandler(
+        SecureCommunicationAndroidFileSave.channel,
+        (call) async {
+          if (call.method == 'pick') {
+            throw PlatformException(code: failure.name);
+          }
+          expect(call.method, 'cancel');
+          return {'id': (call.arguments as Map)['id'], 'status': 'cancelled'};
+        },
+      );
+      final operation = SecureCommunicationAndroidFileSave(
+        coordinator: coordinator,
+        kind: 'message',
+      );
+      await expectLater(
+        operation.save(channelArtifact().encode(), isCurrent: () => true),
+        throwsA(failure),
+      );
+    });
+  }
 }
 
 void _selectionBoundary(TestDefaultBinaryMessenger messenger) {

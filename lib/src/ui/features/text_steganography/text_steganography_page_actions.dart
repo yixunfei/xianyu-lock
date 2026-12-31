@@ -334,7 +334,9 @@ mixin TextSteganographyPageActions<TConfig extends TextSteganographyPageConfig>
         carriers,
         poolBudget: textSteganographyState.poolBudget,
       );
-      if (saved != null && textSteganographyIsCurrent(epoch)) {
+      if (saved != null &&
+          textSteganographyIsCurrent(epoch) &&
+          identical(carriers, textSteganographyController.encodedCarriers)) {
         setState(() => textSteganographySavedName = path.basename(saved));
       }
     } on Object {

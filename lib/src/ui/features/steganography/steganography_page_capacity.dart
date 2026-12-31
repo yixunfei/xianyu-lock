@@ -59,7 +59,20 @@ mixin SteganographyPageCapacity<TConfig extends SteganographyPageConfig>
 
   @override
   Duration? steganographyDecodeLockRemainingForKey(String key) {
-    return steganographyDecodeFailureTracker.cachedRemainingForKey(key);
+    final remaining = steganographyDecodeFailureTracker.cachedRemainingForKey(
+      key,
+    );
+    steganographyDecodeUnlockTimer?.cancel();
+    if (remaining != null && mounted) {
+      // Refresh at each displayed minute boundary, including a restored lock.
+      // Read the actual deadline again on rebuild in case it was extended.
+      final us = remaining.inMicroseconds;
+      final next = (us - 1) % Duration.microsecondsPerMinute + 1;
+      steganographyDecodeUnlockTimer = Timer(Duration(microseconds: next), () {
+        if (mounted && steganographyOperationEpoch.isActive) setState(() {});
+      });
+    }
+    return remaining;
   }
 
   @override

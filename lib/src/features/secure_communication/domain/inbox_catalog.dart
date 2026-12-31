@@ -6,6 +6,10 @@ import 'inbox_record.dart';
 import 'secure_time_slot.dart';
 import 'secure_communication_limits.dart';
 
+final class InboxAlreadyProcessed extends StateError {
+  InboxAlreadyProcessed() : super('Inbox item already processed.');
+}
+
 final class SecureCommunicationInboxCapacityException implements Exception {
   const SecureCommunicationInboxCapacityException();
 }
@@ -68,6 +72,11 @@ final class SecureCommunicationInboxCatalog {
     int? currentSlot,
   }) {
     final index = records.indexWhere((r) => r.id == record.id);
+    if (record.canContinue &&
+        (archived.contains(record.id) ||
+            (index >= 0 && !records[index].active))) {
+      throw InboxAlreadyProcessed();
+    }
     if (index < 0) {
       // Untrusted artifact metadata cannot advance retention into the future.
       final now = currentSlot ?? SecureTimeSlot.fromDateTime(DateTime.now());

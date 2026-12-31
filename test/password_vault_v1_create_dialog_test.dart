@@ -4,6 +4,10 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cipher_vault_toolbox/src/app/cipher_vault_settings_controller.dart';
+import 'package:cipher_vault_toolbox/src/services/cipher_vault_settings_store.dart';
+import 'package:cipher_vault_toolbox/src/services/toolbox_password_vault_models.dart';
+
 import 'package:cipher_vault_toolbox/src/i18n/app_i18n_catalog.dart';
 import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_service.dart';
@@ -27,6 +31,45 @@ void main() {
     AppI18nCatalog.resetForTesting();
   });
 
+  testWidgets('new vault uses the configured derivation preset', (
+    tester,
+  ) async {
+    final directory = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('vault-default-'),
+    );
+    addTearDown(() => directory!.delete(recursive: true));
+    final settings = CipherVaultSettingsController(
+      settingsStore: CipherVaultSettingsStore(
+        directoryProvider: () async => directory!,
+      ),
+    );
+    addTearDown(settings.dispose);
+    expect(
+      await tester.runAsync(
+        () => settings.setDefaultPasswordVaultStrength(
+          ToolboxPasswordVaultStrength.extreme,
+        ),
+      ),
+      isTrue,
+    );
+    final result = await _openCreateDialog(
+      tester,
+      biometricAvailable: false,
+      settings: settings,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('password_vault_v1_name')),
+      'Preset',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('password_vault_v1_create_continue')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      (await result)!.kdf.memoryKib,
+      PasswordVaultV1KdfPreset.extreme.parameters!.memoryKib,
+    );
+  });
   _registerCryptoSuiteCreationTests();
   _registerInitialRecipientTest();
   _registerRecipientImportDialogTest();
@@ -292,6 +335,7 @@ _createRecipientImportFixture(WidgetTester tester) async {
 Future<Future<PasswordVaultV1CreateDraft?>> _openCreateDialog(
   WidgetTester tester, {
   required bool biometricAvailable,
+  CipherVaultSettingsController? settings,
   ToolboxAsymmetricKeyRepository? managedKeyRepository,
   VoidCallback? onManageKeys,
 }) async {
@@ -300,6 +344,9 @@ Future<Future<PasswordVaultV1CreateDraft?>> _openCreateDialog(
   final result = Completer<PasswordVaultV1CreateDraft?>();
   await tester.pumpWidget(
     MaterialApp(
+      builder: (context, child) => settings == null
+          ? child!
+          : CipherVaultSettingsScope(controller: settings, child: child!),
       home: Builder(
         builder: (context) => Scaffold(
           body: FilledButton(

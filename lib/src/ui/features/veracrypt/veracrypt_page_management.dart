@@ -18,6 +18,7 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('management_preflight', reason: 'management_not_ready');
       return;
     }
+    final snapshot = _captureManagementSnapshot();
     try {
       trace.event(phase: 'file_picker', status: 'opening');
       final files = await pickVeraCryptManagementFilesPurposeBound(
@@ -30,7 +31,10 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         adoptionTimeout: widget.openAdoptionTimeoutForTesting,
         trace: trace,
       );
-      if (files == null || files.isEmpty || !mounted) {
+      if (files == null ||
+          files.isEmpty ||
+          !mounted ||
+          !_managementSnapshotIsCurrent(snapshot)) {
         trace.cancelled('file_picker');
         return;
       }
@@ -41,7 +45,9 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       );
       trace.event(phase: 'conflict_policy', status: 'requesting');
       final policy = await showVeraCryptManagementConflictDialog(context);
-      if (policy == null || !mounted) {
+      if (policy == null ||
+          !mounted ||
+          !_managementSnapshotIsCurrent(snapshot)) {
         trace.cancelled('conflict_policy');
         return;
       }
@@ -50,7 +56,6 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         status: 'selected',
         data: <String, Object?>{'conflictPolicy': policy},
       );
-      final snapshot = _captureManagementSnapshot();
       await _authorizeAndExecute(
         snapshot: snapshot,
         actionId: 'import-files',
@@ -77,6 +82,7 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('management_preflight', reason: 'management_not_ready');
       return;
     }
+    final snapshot = _captureManagementSnapshot();
     try {
       trace.event(phase: 'folder_picker', status: 'opening');
       final plan = await pickVeraCryptManagementFolderPurposeBound(
@@ -85,7 +91,7 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         excludedContainerPath: veraCryptSelectedFilePath!,
         trace: trace,
       );
-      if (plan == null || !mounted) {
+      if (plan == null || !mounted || !_managementSnapshotIsCurrent(snapshot)) {
         trace.cancelled('folder_picker');
         return;
       }
@@ -99,7 +105,9 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       );
       trace.event(phase: 'conflict_policy', status: 'requesting');
       final policy = await showVeraCryptManagementConflictDialog(context);
-      if (policy == null || !mounted) {
+      if (policy == null ||
+          !mounted ||
+          !_managementSnapshotIsCurrent(snapshot)) {
         trace.cancelled('conflict_policy');
         return;
       }
@@ -108,7 +116,6 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         status: 'selected',
         data: <String, Object?>{'conflictPolicy': policy},
       );
-      final snapshot = _captureManagementSnapshot();
       await _authorizeAndExecute(
         snapshot: snapshot,
         actionId: 'import-folder',
@@ -135,18 +142,18 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('management_preflight', reason: 'management_not_ready');
       return;
     }
+    final snapshot = _captureManagementSnapshot();
     trace.event(phase: 'name_prompt', status: 'opening');
     final name = await showVeraCryptManagementNameDialog(
       context: context,
       titleKey: 'toolbox.crypto.veracrypt.management.create_folder_title',
       actionKey: 'toolbox.crypto.veracrypt.management.create_folder',
     );
-    if (name == null || !mounted) {
+    if (name == null || !mounted || !_managementSnapshotIsCurrent(snapshot)) {
       trace.cancelled('name_prompt');
       return;
     }
     trace.event(phase: 'name_prompt', status: 'completed');
-    final snapshot = _captureManagementSnapshot();
     await _authorizeAndExecute(
       snapshot: snapshot,
       actionId: 'create-folder',
@@ -169,6 +176,7 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('management_preflight', reason: 'entry_not_selected');
       return;
     }
+    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     trace.event(phase: 'name_prompt', status: 'opening');
     final name = await showVeraCryptManagementNameDialog(
       context: context,
@@ -176,12 +184,14 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       actionKey: 'toolbox.crypto.veracrypt.management.rename',
       initialValue: entry.displayName,
     );
-    if (name == null || name == entry.displayName || !mounted) {
+    if (name == null ||
+        name == entry.displayName ||
+        !mounted ||
+        !_managementSnapshotIsCurrent(snapshot)) {
       trace.cancelled('name_prompt');
       return;
     }
     trace.event(phase: 'name_prompt', status: 'completed');
-    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     await _authorizeAndExecute(
       snapshot: snapshot,
       actionId: 'rename-entry',
@@ -213,16 +223,16 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       );
       return;
     }
+    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     final target = await showVeraCryptManagementMoveDialog(
       context: context,
       directories: destinations,
     );
-    if (target == null || !mounted) {
+    if (target == null || !mounted || !_managementSnapshotIsCurrent(snapshot)) {
       trace.cancelled('move_destination');
       return;
     }
     trace.event(phase: 'move_destination', status: 'selected');
-    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     await _authorizeAndExecute(
       snapshot: snapshot,
       actionId: 'move-entry',
@@ -245,6 +255,7 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('management_preflight', reason: 'file_not_selected');
       return;
     }
+    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     try {
       trace.event(phase: 'file_picker', status: 'opening');
       final selected = await pickVeraCryptManagementFilesPurposeBound(
@@ -257,7 +268,10 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         adoptionTimeout: widget.openAdoptionTimeoutForTesting,
         trace: trace,
       );
-      if (selected == null || selected.isEmpty || !mounted) {
+      if (selected == null ||
+          selected.isEmpty ||
+          !mounted ||
+          !_managementSnapshotIsCurrent(snapshot)) {
         trace.cancelled('file_picker');
         return;
       }
@@ -266,7 +280,6 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
         status: 'completed',
         data: const <String, Object?>{'sourceCount': 1},
       );
-      final snapshot = _captureManagementSnapshot(selectedEntry: entry);
       await _authorizeAndExecute(
         snapshot: snapshot,
         actionId: 'replace-file',
@@ -297,13 +310,14 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
     final recursive =
         entry.isDirectory &&
         index.childrenOfCluster(entry.firstCluster).isNotEmpty;
+    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     final confirmed = await showVeraCryptManagementDeleteDialog(
       context: context,
       name: entry.displayName,
       directory: entry.isDirectory,
       recursive: recursive,
     );
-    if (!confirmed || !mounted) {
+    if (!confirmed || !mounted || !_managementSnapshotIsCurrent(snapshot)) {
       trace.cancelled('delete_confirmation');
       return;
     }
@@ -312,7 +326,6 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       status: 'confirmed',
       data: <String, Object?>{'recursive': recursive},
     );
-    final snapshot = _captureManagementSnapshot(selectedEntry: entry);
     await _authorizeAndExecute(
       snapshot: snapshot,
       actionId: 'delete-entry',
@@ -334,11 +347,12 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       trace.cancelled('recovery_preflight', reason: 'no_recoverable_mutation');
       return;
     }
+    final snapshot = _captureManagementSnapshot();
     final confirmed = await showVeraCryptPendingMutationAcknowledgementDialog(
       context: context,
       operationCount: veraCryptPendingMutationCount,
     );
-    if (!confirmed || !mounted) {
+    if (!confirmed || !mounted || !_managementSnapshotIsCurrent(snapshot)) {
       trace.cancelled('recovery_confirmation');
       return;
     }
@@ -347,7 +361,6 @@ mixin VeraCryptPageManagement<TConfig extends VeraCryptPageConfig>
       status: 'confirmed',
       data: <String, Object?>{'pendingCount': veraCryptPendingMutationCount},
     );
-    final snapshot = _captureManagementSnapshot();
     final credentials = await veraCryptCaptureCredentialResources();
     if (credentials == null || !_managementSnapshotIsCurrent(snapshot)) {
       credentials?.dispose();

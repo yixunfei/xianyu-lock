@@ -255,10 +255,10 @@ mixin TextCryptoPageDecrypt<TConfig extends TextCryptoPageConfig>
         recipientPrivateKey: plan.recipientPrivateKey,
       );
       widget.admissionHooksForTesting?.onRequestConstructed?.call();
+      // The admission owner keeps the native handles alive until compute
+      // settles, including cancellation. The worker only borrows them.
       final completedResult = testingWorker == null
-          ? plan.credential == null && plan.recipientPrivateKey == null
-                ? await compute(runTextCryptoDecrypt, request)
-                : runTextCryptoDecrypt(request)
+          ? await compute(runTextCryptoDecrypt, request)
           : await testingWorker();
       workerResult = completedResult;
       textCryptoEnsureTextAdmissionCurrent(operationEpoch, cancellation);

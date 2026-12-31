@@ -19,13 +19,29 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'android_apk_common.ps1')
 . (Join-Path $PSScriptRoot 'release_publication.ps1')
 
-function Get-ProjectVersion {
-  $pubspec = Get-Content -Path 'pubspec.yaml' -Raw
-  $match = [regex]::Match($pubspec, '(?m)^version:\s*([^\s]+)')
-  if (-not $match.Success) {
-    throw 'pubspec.yaml version is missing.'
+function Get-CvtMacBundle {
+  param([string]$Directory)
+  $name = (Get-Content -LiteralPath 'macos/Flutter/ephemeral/.app_filename' -Raw -Encoding utf8).Trim()
+  if ($name -notmatch '^[^/\\]+\.app$') { throw 'Invalid macOS build product name.' }
+  $bundle = Join-Path $Directory $name
+  if (-not (Test-Path -LiteralPath $bundle -PathType Container)) { throw "Missing macOS app: $bundle" }
+  return $bundle
+}
+
+function Assert-CvtAppleVersion {
+  param([string]$Bundle, [string]$Version, [switch]$Mac)
+  $directory = if ($Mac) { Join-Path $Bundle 'Contents' } else { $Bundle }
+  $plist = Join-Path $directory 'Info.plist'
+  $values = @{}
+  foreach ($key in @('CFBundleShortVersionString', 'CFBundleVersion', 'CFBundleExecutable')) {
+    $values[$key] = & /usr/libexec/PlistBuddy -c "Print :$key" $plist
+    if ($LASTEXITCODE -ne 0) { throw "Cannot read $key from $plist." }
   }
-  return $match.Groups[1].Value.Trim()
+  $bin = if ($Mac) { Join-Path $directory 'MacOS' } else { $directory }
+  if (($values.CFBundleShortVersionString + '+' + $values.CFBundleVersion) -cne $Version -or
+      -not (Test-Path -LiteralPath (Join-Path $bin $values.CFBundleExecutable) -PathType Leaf)) {
+    throw "Apple bundle does not match $Version."
+  }
 }
 
 function Get-GitReleaseIdentity {
@@ -346,7 +362,7 @@ function Assert-MacosNotarizedApp {
 
   $expectedTeamId = Get-RequiredReleaseSetting `
     -EnvironmentName 'CVT_RELEASE_APPLE_TEAM_ID'
-  $appPath = Join-Path $TargetRoot 'cipher_vault_toolbox.app'
+  $appPath = Get-CvtMacBundle -Directory $TargetRoot
   if (-not (Test-Path $appPath -PathType Container)) {
     throw "macOS app bundle not found: $appPath"
   }
@@ -763,6 +779,10 @@ try {
     throw '-SplitAndroidApkPerAbi is supported only for the android-apk target.'
   }
 
+  $version = Resolve-CvtBuildVersion -ProjectRoot $root -BuildName $BuildName -BuildNumber $BuildNumber -FlutterArgs $FlutterArgs
+  if ($Target -eq 'android-apk') {
+    $targetAbis = @(Get-CvtTargetAbis -FlutterArgs $FlutterArgs)
+  }
   $sourceIdentity = $null
   if (-not $AllowUnsignedDevelopmentRelease) {
     if ($SkipBuild) {
@@ -828,7 +848,6 @@ try {
     Assert-CleanReleaseSource -ExpectedIdentity $sourceIdentity
   }
 
-  $version = Get-ProjectVersion
   if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?$') {
     throw 'Invalid release version directory.'
   }
@@ -842,6 +861,7 @@ try {
   switch ($Target) {
     'windows' {
       $source = 'build/windows/x64/runner/Release'
+      Assert-CvtWindowsVersion -Path (Join-Path $source 'cipher_vault_toolbox.exe') -Version $version
       Copy-RequiredItem $source (Join-Path $targetRoot 'app')
       $archivePath = Join-Path $targetRoot "cipher_vault_toolbox_windows_$version.zip"
       Compress-Directory (Join-Path $targetRoot 'app') $archivePath
@@ -852,8 +872,10 @@ try {
         ProjectRoot = $root
         BuildMode = 'release'
         SplitPerAbi = $SplitAndroidApkPerAbi
+        TargetAbis = $targetAbis
       }
       $sourceApks = @(Get-CvtAndroidApkSources @sourceApkParams)
+      Assert-CvtApkVersion -Artifacts $sourceApks -Version $version
       $copyApkParams = @{
         Artifacts = $sourceApks
         DestinationRoot = $targetRoot
@@ -867,23 +889,30 @@ try {
     'android-appbundle' {
       $artifactPath = Join-Path $targetRoot "cipher_vault_toolbox_$version.aab"
       Copy-RequiredItem 'build/app/outputs/bundle/release/app-release.aab' $artifactPath
+      Assert-CvtAppBundleVersion -Path $artifactPath -Version $version
       $releaseArtifacts += $artifactPath
     }
     'linux' {
       $source = 'build/linux/x64/release/bundle'
+      if ((Get-Content -LiteralPath (Join-Path $source 'data/app-version.txt') -Raw).Trim() -cne $version) {
+        throw "Linux bundle does not match $version."
+      }
       Copy-RequiredItem $source (Join-Path $targetRoot 'app')
       $archivePath = Join-Path $targetRoot "cipher_vault_toolbox_linux_$version.zip"
       Compress-Directory (Join-Path $targetRoot 'app') $archivePath
       $releaseArtifacts += $archivePath
     }
     'macos' {
-      $source = 'build/macos/Build/Products/Release/cipher_vault_toolbox.app'
-      Copy-RequiredItem $source (Join-Path $targetRoot 'cipher_vault_toolbox.app')
+      $source = Get-CvtMacBundle -Directory 'build/macos/Build/Products/Release'
+      Assert-CvtAppleVersion -Bundle $source -Version $version -Mac
+      $bundle = Join-Path $targetRoot (Split-Path -Leaf $source)
+      Copy-RequiredItem $source $bundle
       $archivePath = Join-Path $targetRoot "cipher_vault_toolbox_macos_$version.zip"
-      Compress-Archive -LiteralPath (Join-Path $targetRoot 'cipher_vault_toolbox.app') -DestinationPath $archivePath
+      Compress-Archive -LiteralPath $bundle -DestinationPath $archivePath
       $releaseArtifacts += $archivePath
     }
     'ios' {
+      Assert-CvtAppleVersion -Bundle 'build/ios/iphoneos/Runner.app' -Version $version
       Copy-RequiredItem 'build/ios/iphoneos/Runner.app' (Join-Path $targetRoot 'Runner.app')
       $archivePath = Join-Path $targetRoot "cipher_vault_toolbox_ios_runner_$version.zip"
       Compress-Archive -LiteralPath (Join-Path $targetRoot 'Runner.app') -DestinationPath $archivePath

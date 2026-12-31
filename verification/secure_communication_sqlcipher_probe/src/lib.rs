@@ -1,4 +1,4 @@
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, path::Path, sync::Mutex};
 
 use rusqlite::{Connection, OpenFlags, types::Value};
 use thiserror::Error;
@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 
 pub const REQUIRED_SQLCIPHER_VERSION: &str = "4.20.0 community";
 pub const REQUIRED_PROVIDER: &str = "openssl";
-pub const REQUIRED_PROVIDER_VERSION_PREFIX: &str = "OpenSSL 4.0.4 ";
+pub const REQUIRED_PROVIDER_VERSION_PREFIX: &str = "OpenSSL 4.1.1 ";
 
 const CIPHER_CONFIGURATION: &str = "PRAGMA cipher_compatibility=4;\
      PRAGMA cipher_page_size=4096;\
@@ -84,7 +84,7 @@ impl SqlCipherDatabase {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let connection = Connection::open_with_flags(path, flags)?;
+        let connection = open_without_diagnostics(path, flags)?;
         connection.execute_batch("PRAGMA cipher_memory_security=ON;")?;
         apply_raw_key(&connection, key)?;
         connection.execute_batch(CIPHER_CONFIGURATION)?;
@@ -129,6 +129,24 @@ impl SqlCipherDatabase {
         }
         Ok(())
     }
+}
+
+// SQLCipher's log filter is process-wide. Serialize the first change, then
+// leave the filter untouched on later opens. Verify it before supplying a key.
+fn open_without_diagnostics(
+    path: &Path,
+    flags: OpenFlags,
+) -> Result<Connection, SqlCipherProbeError> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _guard = OPEN
+        .lock()
+        .map_err(|_| SqlCipherProbeError::InvalidSetting("cipher_log_source"))?;
+    let connection = Connection::open_with_flags(path, flags)?;
+    if read_text(&connection, "PRAGMA cipher_log_source;")? != "NONE" {
+        let sources = read_text(&connection, "PRAGMA cipher_log_source=NONE;")?;
+        require_equal("cipher_log_source", sources.as_str(), "NONE")?;
+    }
+    Ok(connection)
 }
 
 // SQLite may open recovery files before the authenticated schema can be read.

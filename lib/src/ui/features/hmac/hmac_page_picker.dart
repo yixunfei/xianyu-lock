@@ -5,6 +5,9 @@ mixin HmacPagePicker<TConfig extends HmacPageConfig>
     on HmacPageStateBase<TConfig> {
   @override
   Future<void> hmacPickFile() async {
+    if (hmacBusy) return;
+    final operationEpoch = hmacOperationEpoch.begin();
+    setState(() => hmacBusy = true);
     try {
       final file = await pickCryptoFilePurposeBound(
         interactionCoordinator: hmacFilePickerCoordinator,
@@ -21,7 +24,6 @@ mixin HmacPagePicker<TConfig extends HmacPageConfig>
       if (file == null) {
         return;
       }
-      final operationEpoch = hmacOperationEpoch.begin();
       if (!hmacIsOperationCurrent(operationEpoch)) {
         wipeCryptoBytes(file.bytes);
         return;
@@ -46,12 +48,15 @@ mixin HmacPagePicker<TConfig extends HmacPageConfig>
       if (!mounted) {
         return;
       }
-      final operationEpoch = hmacOperationEpoch.begin();
       hmacSetError(
         'toolbox.crypto.hmac.pick_failed',
         error,
         operationEpoch: operationEpoch,
       );
+    } finally {
+      if (hmacIsOperationCurrent(operationEpoch) && hmacBusy) {
+        setState(() => hmacBusy = false);
+      }
     }
   }
 }

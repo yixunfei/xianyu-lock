@@ -73,13 +73,17 @@ final class _NativePasswordVaultV1Session
   Uint8List authenticatorIndexBytes() => _native.authenticatorIndexBytes();
 
   @override
-  Uint8List authenticatorExtendedV1IndexBytes() => _native.authenticatorExtendedV1IndexBytes();
+  Uint8List authenticatorExtendedV1IndexBytes() =>
+      _native.authenticatorExtendedV1IndexBytes();
 
   @override
   Uint8List authenticatorExtendedV1CodeBytes({
     required Uint8List recordId,
     required int counter,
-  }) => _native.authenticatorExtendedV1CodeBytes(recordId: recordId, counter: counter);
+  }) => _native.authenticatorExtendedV1CodeBytes(
+    recordId: recordId,
+    counter: counter,
+  );
 
   @override
   Uint8List serializeEncryptedContainer() => _native.serialize();

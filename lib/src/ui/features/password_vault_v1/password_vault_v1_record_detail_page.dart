@@ -71,7 +71,10 @@ class _PasswordVaultV1RecordDetailPageState
     _closeScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        Navigator.of(context).maybePop();
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          route.navigator?.removeRoute(route);
+        }
       }
     });
     WidgetsBinding.instance.scheduleFrame();
@@ -403,7 +406,10 @@ class _PasswordVaultV1RecordDetailPageState
       Navigator.of(context).pop(PasswordVaultV1RecordDetailAction.delete);
       return;
     }
-    if (await widget.onDelete!() && mounted) {
+    if (await widget.onDelete!() &&
+        mounted &&
+        widget.sessionActive.value &&
+        ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }

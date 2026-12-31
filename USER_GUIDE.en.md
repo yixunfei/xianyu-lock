@@ -20,6 +20,8 @@ Create an empty folder and save a text file called `demo.txt` containing a harml
 
 If you chose a key file, you need its original bytes. Generating a new file with the same name produces a different key. Repeat the exercise from the backup location before using the workflow for important data.
 
+If a desktop save is interrupted or the destination changes, the app may keep the previous version. When you see “Check the previous version”, show hidden files in the original folder and look for the exact filename shown. Copy it to a new location before checking it. If there are several reminders, use the arrows beside the page number to browse them. Closing the dialog keeps all remaining reminders for the next launch. Dismissing it removes only the private filename record and leaves your files untouched.
+
 ## Home and settings
 
 - Search by task from Home, or use Ctrl+K or ⌘K on desktop. Pin frequently used tools and edit the shortcut order.
@@ -49,6 +51,8 @@ Keep the only original copy intact until recovery has been verified. Budget stor
 4. Before importing CSV/TSV, verify column mapping and the target vault. These source files contain plaintext secrets and should stay in controlled local storage.
 5. Prefer the encrypted transfer workflow for another device. Verify that the recipient can unlock the result before handling old copies.
 6. Lock the vault before leaving the device. Changes to window, input, or session security boundaries can reject higher-risk operations and lock or destroy sessions.
+
+If the app cannot confirm that it cleared the clipboard, your secret may still be there. Clear it manually before copying again. If the app says the counter for a one-time code (HOTP) has advanced, avoid generating another code.
 
 Back up primary credentials and key files separately. The application cannot recover ciphertext without the required credentials.
 
@@ -81,6 +85,7 @@ iOS shows Face ID or Touch ID. Android chooses an eligible strong biometric and 
 - **Hash/HMAC** lets you copy the full Hex or Base64 value. Verify the source, algorithm and encoding before comparing. HMAC also requires matching keys.
 - **Shamir** supports pasting one share per line with the paste menu or keyboard shortcut while masked. Confirm the threshold, test recovery with a disposable secret and store shares separately.
 - **OTP** supports TOTP periods of 3 to 300 seconds in the authenticator. Check shorter periods with your provider. Protect seeds and recovery materials and keep HOTP counters in sync.
+  If the authenticator reaches its recovery copy limit, check your backup first. On the unlock screen, choose “Clean up older recovery copies” and review the count and size before confirming. If the main file is missing, review the recovery copies first. After restoring a copy, unlock it again and check your HOTP counters with your provider.
 - **VeraCrypt** supports browsing FAT12/16/32. Work with a copy of the container. For files larger than 64 MiB, the browser exports and hashes only the first 64 MiB. Keep the original.
 - **Public space** lets anyone with the link download the file. Check the destination and encrypt sensitive content locally before sharing. The service may receive data even if you cancel an upload.
 

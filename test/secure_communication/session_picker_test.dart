@@ -25,10 +25,20 @@ void main() {
     expect(find.text(first), findsNothing);
     await tester.tap(find.byKey(const ValueKey('communication_add_contact')));
     expect(additions, 1);
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.tap(find.byType(DropdownButton<String>));
     await tester.pumpAndSettle();
     expect(find.textContaining('Conversation 2'), findsOneWidget);
     expect(find.text(second), findsNothing);
+    await tester.tap(find.textContaining('Conversation 2').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Conversation 1'), findsOneWidget);
+    expect(find.textContaining('Conversation 2'), findsNothing);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(find.byType(DropdownButton<String>))
+          .value,
+      first,
+    );
     expect(tester.takeException(), isNull);
   });
 }

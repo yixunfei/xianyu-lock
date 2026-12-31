@@ -13,6 +13,8 @@ import '../ui/pages/toolbox_crypto_security_runtime.dart';
 import '../ui/shared/secure_input/flutter_secure_input_strategy.dart';
 import 'cipher_vault_settings_controller.dart';
 import 'cipher_vault_routes.dart';
+import 'clipboard_cleanup_notices.dart';
+import 'export_recovery_notices.dart';
 import 'non_sensitive_navigation_observer.dart';
 
 class CipherVaultApp extends StatefulWidget {
@@ -36,6 +38,8 @@ class CipherVaultApp extends StatefulWidget {
 
 class _CipherVaultAppState extends State<CipherVaultApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  late final _recovery = ExportRecoveryNotices(_navigatorKey);
+  late final _clipboardNotices = ClipboardCleanupNotices(_navigatorKey);
   final ToolboxSecureSecretService _secureSecretService =
       ToolboxSecureSecretService();
   late final CipherVaultSettingsController _settingsController =
@@ -56,6 +60,8 @@ class _CipherVaultAppState extends State<CipherVaultApp> {
     _settingsController.addListener(_synchronizeSecureInputMode);
     _synchronizeSecureInputMode();
     primeFileCryptoTempSessionsAtStartup();
+    _recovery.start();
+    _clipboardNotices.start();
     if (widget.settingsController == null) {
       _settingsController.load();
     }
@@ -64,6 +70,8 @@ class _CipherVaultAppState extends State<CipherVaultApp> {
   @override
   void dispose() {
     _settingsController.removeListener(_synchronizeSecureInputMode);
+    _recovery.dispose();
+    _clipboardNotices.dispose();
     unawaited(_securityBoundaryController.dispose());
     SecureInputRuntime.uninstall(_secureInputStrategy);
     if (widget.settingsController == null) {

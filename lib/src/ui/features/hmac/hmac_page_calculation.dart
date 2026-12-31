@@ -27,6 +27,7 @@ mixin HmacPageCalculation<TConfig extends HmacPageConfig>
     on HmacPageStateBase<TConfig> {
   @override
   Future<void> hmacCalculate() async {
+    if (hmacBusy) return;
     final operationEpoch = hmacOperationEpoch.begin();
     ToolboxSecurityWorkCancellationToken? cancellationToken;
     try {

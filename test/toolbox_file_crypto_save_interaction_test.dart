@@ -215,6 +215,7 @@ void _registerFileCryptoUsesAUniqueAppOwnedFallbackOnlyForUnimplemented() {
             .path,
       ),
     );
+    expect(result.automatic, isTrue);
     expect(authorizeCalls, 1);
     expect(existing.readAsBytesSync(), const <int>[1, 2, 3]);
     expect(File(result.path!).existsSync(), isFalse);

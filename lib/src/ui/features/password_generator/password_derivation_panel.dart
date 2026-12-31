@@ -209,7 +209,10 @@ class _PasswordDerivationPanelState extends State<PasswordDerivationPanel>
     _transient.clear();
   }
 
+  int _actionGeneration = 0;
+
   void _clearSensitive() {
+    _actionGeneration++;
     _verificationMessage = null;
     _message = null;
     _exporter?.cancel();
@@ -612,6 +615,7 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
     bool verifying = false,
   }) async {
     if (_busy) return;
+    final generation = _actionGeneration;
     _update(() {
       _busy = true;
       _message = null;
@@ -619,10 +623,13 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
     });
     try {
       await action();
+    } on PasswordDerivationCancelled {
+      return;
     } on DerivationBiometricException catch (error) {
+      if (generation != _actionGeneration) return;
       _biometryFailed(error.issue, verifying);
     } on Object catch (error) {
-      if (mounted) {
+      if (mounted && generation == _actionGeneration) {
         _update(
           () => _message =
               error is CryptoNativeException && error.isMemoryLockUnavailable
@@ -723,11 +730,32 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
     }
   });
 
+  PasswordDerivationProfile _backupProfile() {
+    if (!widget.fingerprintMapping || _output == MappingOutput.password) {
+      return _profile();
+    }
+    final confirmed = _acknowledgedProfile ?? widget.initialProfile?.encode();
+    if (confirmed == null) return _profile();
+    final profile = PasswordDerivationProfile.decode(confirmed);
+    if (profile.salt != _salt || !profile.useBiometric) {
+      throw const FormatException('Mapping changed.');
+    }
+    try {
+      if (_profile().encode() == confirmed) return profile;
+    } on Object {
+      // Incomplete password settings are not part of the confirmed mapping.
+    }
+    _update(
+      () => _message = derivationText(context, 'backup_confirmed_profile'),
+    );
+    return profile;
+  }
+
   Future<void> _captureProfile(bool exporting) => _run(() async {
     final epoch = _epoch;
     final text = await showDerivationPublicDataDialog(
       context,
-      value: exporting ? _profile().encode() : null,
+      value: exporting ? _backupProfile().encode() : null,
     );
     if (text == null || !mounted || epoch != _epoch) return;
     if (exporting) {
@@ -857,7 +885,7 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
   });
 
   Future<void> _backupFactor() => _run(() async {
-    final profile = _profile();
+    final profile = _backupProfile();
     final epoch = _epoch;
     final factor = await _biometrics.unlock(
       profile.salt,
@@ -950,7 +978,9 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
       _release(credential.credential);
     }
   }
+}
 
+extension _PasswordDerivationSecretActions on _PasswordDerivationPanelState {
   Widget _protectedActions(
     CryptoNativeCredentialHandle handle, {
     bool recovery = false,
@@ -968,7 +998,13 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
         ),
         TextButton.icon(
           icon: const Icon(Icons.copy),
-          label: Text(derivationText(context, 'copy_secret')),
+          label: Text(
+            cryptoToolText(
+              context,
+              'toolbox.crypto.derivation.copy_secret',
+              params: {'seconds': _clipboard.effectiveTtl.inSeconds},
+            ),
+          ),
           onPressed: () => _copy(handle, epoch),
         ),
       ],
@@ -1010,7 +1046,7 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
       final grant = await _clipboard.authorizeHandleOnlyCopy(
         context: context,
         contentClass: ToolboxClipboardContentClass.credential,
-        ttl: const Duration(seconds: 30),
+        ttl: _clipboard.ttl,
         isCurrent: () => _current(epoch),
       );
       if (grant == null || !_current(epoch)) return;
@@ -1019,7 +1055,19 @@ extension _PasswordDerivationActions on _PasswordDerivationPanelState {
             handle,
             authorization: grant,
           );
-      if (!result.completed) _actionFailed(epoch);
+      if (result.status ==
+          ToolboxSecureSecretActionStatus.clipboardUnconfirmed) {
+        if (_current(epoch)) {
+          _update(
+            () => _message = cryptoToolText(
+              context,
+              'toolbox.crypto.clipboard.cleanup_unconfirmed',
+            ),
+          );
+        }
+      } else if (!result.completed) {
+        _actionFailed(epoch);
+      }
     } on Object {
       _actionFailed(epoch);
     }

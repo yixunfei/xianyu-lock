@@ -369,7 +369,28 @@ final class _PasswordVaultV1ImportDialogState
       _ImportField.password => cleared.copyWith(passwordColumn: column),
     };
     try {
-      final preview = await widget.plan.previewAsync(next);
+      // The native all-negative sentinel means auto-detect on the first
+      // preview only. An explicit empty edit must stay empty.
+      final empty = [
+        next.titleColumn,
+        next.usernameColumn,
+        next.urlColumn,
+        next.hintColumn,
+        next.notesColumn,
+        next.passwordColumn,
+      ].every((column) => column < 0);
+      final preview = empty
+          ? PasswordVaultV1ImportPreview(
+              delimiter: _preview.delimiter,
+              source: _preview.source,
+              headers: _preview.headers,
+              mapping: next,
+              totalRows: _preview.totalRows,
+              usableRows: 0,
+              invalidRows: 0,
+              rows: const [],
+            )
+          : await widget.plan.previewAsync(next);
       if (!mounted) return;
       setState(() {
         _mapping = preview.mapping;

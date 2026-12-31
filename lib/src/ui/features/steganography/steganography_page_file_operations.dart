@@ -276,16 +276,17 @@ mixin SteganographyPageFileOperations<TConfig extends SteganographyPageConfig>
         !steganographyIsOperationCurrent(operationEpoch)) {
       return;
     }
-    final temporaryDirectory = await cryptoTemporaryDirectory();
-    final targetPath = path.join(
-      temporaryDirectory.path,
-      '.cipher-vault-stego-output-${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
     _beginFileEmbed();
-    await Future<void>.delayed(Duration.zero);
     final cancellation = steganographyBeginStegoAdmission();
     var adopted = false;
+    String? targetPath;
     try {
+      final temporaryDirectory = await cryptoTemporaryDirectory();
+      if (!steganographyIsOperationCurrent(operationEpoch)) return;
+      targetPath = path.join(
+        temporaryDirectory.path,
+        '.cipher-vault-stego-output-${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
       final result = await steganographyRunPreparedFilePathEmbedPipeline(
         sourcePath: sourcePath,
         sourceBytes: sourceBytes,
@@ -315,7 +316,9 @@ mixin SteganographyPageFileOperations<TConfig extends SteganographyPageConfig>
       _adoptFileEmbedError(error);
     } finally {
       steganographyFinishStegoAdmission(cancellation);
-      if (!adopted) await _deleteTemporaryOutput(targetPath);
+      if (!adopted && targetPath != null) {
+        await _deleteTemporaryOutput(targetPath);
+      }
       if (steganographyIsOperationCurrent(operationEpoch)) {
         setState(() => steganographyBusy = false);
       }

@@ -20,6 +20,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -32,9 +33,29 @@ import kotlin.concurrent.thread
 internal class SecureCommunicationAttachmentSourcePlugin(
     private val activity: ComponentActivity,
     private val registry: ActivityResultRegistry = activity.activityResultRegistry,
+    private val openInput: (Uri, CancellationSignal) -> InputStream? = { uri, signal ->
+        activity.contentResolver.openAssetFileDescriptor(uri, "r", signal)?.let { asset ->
+            try {
+                asset.createInputStream()
+            } catch (error: Exception) {
+                runCatching { asset.close() }
+                throw error
+            }
+        }
+    },
+    private val deleteFile: (File) -> Boolean = { file ->
+        file.delete() || try {
+            Os.lstat(file.absolutePath)
+            false
+        } catch (error: android.system.ErrnoException) {
+            error.errno == OsConstants.ENOENT
+        }
+    },
 ) {
     private var channel: MethodChannel? = null
     private var pending: Request? = null
+    // Main-thread tracking survives a cancelled request until its writer closes.
+    private val copying = mutableSetOf<String>()
     private val sources = ConcurrentHashMap<String, File>()
     private val sourceDirectory: File by lazy {
         File(activity.cacheDir, "cipher_vault/secure_communication_sources")
@@ -54,7 +75,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
     fun close() {
         pending?.let(::cancelRequest)
         pending = null
-        sources.values.forEach(::deleteQuietly)
+        sources.values.forEach { deleteOwned(it) }
         sources.clear()
         channel?.setMethodCallHandler(null)
         channel = null
@@ -77,19 +98,27 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         val handler = Handler(Looper.getMainLooper())
         val timeout = Runnable { if (pending === request) cancelRequest(request) }
         handler.postDelayed(timeout, 60_000L)
+        copying.add(request.id)
         thread(name = "communication-attachment-source") {
             val result = copySource(request)
             activity.runOnUiThread {
                 handler.removeCallbacks(timeout)
+                copying.remove(request.id)
                 if (request.cancelled || pending !== request) {
-                    result.source?.let(::deleteQuietly)
+                    val abandoned = result.source ?: request.uncleared
+                    if (abandoned != null && !deleteOwned(abandoned)) {
+                        sources[request.id] = abandoned
+                    }
                     if (pending === request) pending = null
                     return@runOnUiThread
                 }
-                if (result.source != null) {
-                    sources[request.id] = result.source
+                (result.source ?: request.uncleared)?.let { sources[request.id] = it }
+                val value = if (request.uncleared != null) {
+                    result.value + (KEY_CLEANUP_PENDING to true)
+                } else {
+                    result.value
                 }
-                finish(request, result.value)
+                finish(request, value)
             }
         }
         return
@@ -121,7 +150,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
             result.error("invalid", "Invalid source limit", null)
             return
         }
-        if (pending != null || sources.containsKey(id)) {
+        if (pending != null || copying.isNotEmpty() || sources.containsKey(id)) {
             result.success(response(id, STATUS_BUSY))
             return
         }
@@ -150,10 +179,22 @@ internal class SecureCommunicationAttachmentSourcePlugin(
             result.error("invalid", "Invalid source release", null)
             return
         }
-        val file = sources.remove(id)
-        if (file != null) deleteQuietly(file)
+        if (!deleteSource(id)) {
+            result.error("cleanup_pending", "Attachment cleanup is pending.", null)
+            return
+        }
         result.success(response(id, STATUS_RELEASED))
     }
+
+    private fun deleteSource(id: String): Boolean {
+        if (id in copying) return false
+        val file = sources[id] ?: return true
+        if (!deleteOwned(file)) return false
+        sources.remove(id, file)
+        return true
+    }
+
+    private fun deleteOwned(file: File): Boolean = runCatching { deleteFile(file) }.getOrDefault(false)
 
     private fun cancel(id: String, args: Map<*, *>, result: MethodChannel.Result) {
         if (args.keys != setOf(KEY_ID)) {
@@ -161,14 +202,14 @@ internal class SecureCommunicationAttachmentSourcePlugin(
             return
         }
         val request = pending?.takeIf { it.id == id }
-        sources.remove(id)?.let(::deleteQuietly)
+        val cleanupPending = !deleteSource(id)
         if (request != null) cancelRequest(request)
-        result.success(response(id, STATUS_CANCELLED))
+        result.success(response(id, STATUS_CANCELLED, cleanupPending = cleanupPending))
     }
 
     private fun cancelRequest(request: Request) {
         request.cancel()
-        request.complete(response(request.id, STATUS_CANCELLED))
+        request.complete(response(request.id, STATUS_CANCELLED, cleanupPending = request.id in copying))
         request.launcher?.unregister()
         request.launcher = null
         if (pending === request) pending = null
@@ -176,6 +217,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
 
     private fun copySource(request: Request): Materialized {
         val id = request.id
+        if (request.cancelled) return Materialized(response(id, STATUS_CANCELLED))
         val uri = request.uri ?: return Materialized(response(id, STATUS_INVALID))
         val target = File(sourceDirectory, "cvt-" + UUID.randomUUID().toString() + ".source")
         val descriptor = try {
@@ -188,14 +230,8 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         var committed = false
         try {
             val input = try {
-                val asset = activity.contentResolver.openAssetFileDescriptor(uri, "r", request.signal)
+                openInput(uri, request.signal)
                     ?: return Materialized(response(id, STATUS_READ_FAILED))
-                try {
-                    asset.createInputStream()
-                } catch (error: Exception) {
-                    runCatching { asset.close() }
-                    throw error
-                }
             } catch (_: SecurityException) {
                 return Materialized(response(id, STATUS_PERMISSION_DENIED))
             } catch (_: Exception) {
@@ -241,7 +277,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
             if (descriptor.valid()) runCatching { Os.close(descriptor) }
             buffer.fill(0)
             request.detach()
-            if (!committed) deleteQuietly(target)
+            if (!committed && !deleteOwned(target)) request.uncleared = target
         }
     }
 
@@ -252,7 +288,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
 
     private fun cleanupStaleSources() {
         sourceDirectory.listFiles()?.forEach { file ->
-            if (file.isFile) deleteQuietly(file)
+            if (SOURCE_NAME.matches(file.name) && file.isFile) deleteOwned(file)
         }
     }
 
@@ -264,6 +300,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         @Volatile var cancelled = false
         var launcher: ActivityResultLauncher<Intent>? = null
         @Volatile var uri: Uri? = null
+        @Volatile var uncleared: File? = null
         val signal = CancellationSignal()
         private val streams = mutableListOf<Closeable>()
         private var completed = false
@@ -305,12 +342,13 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         status: String,
         path: String? = null,
         length: Long? = null,
+        cleanupPending: Boolean = false,
     ): Map<String, Any?> = mapOf(
         KEY_ID to id,
         KEY_STATUS to status,
         KEY_PATH to path,
         KEY_LENGTH to length,
-    )
+    ).let { if (cleanupPending) it + (KEY_CLEANUP_PENDING to true) else it }
 
     private fun exactLong(value: Any?): Long? = when (value) {
         is Int -> value.toLong()
@@ -328,6 +366,7 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         const val KEY_STATUS = "status"
         const val KEY_PATH = "path"
         const val KEY_LENGTH = "length"
+        const val KEY_CLEANUP_PENDING = "cleanupPending"
         const val METHOD_PICK = "pick"
         const val METHOD_RELEASE = "release"
         const val METHOD_CANCEL = "cancel"
@@ -344,8 +383,6 @@ internal class SecureCommunicationAttachmentSourcePlugin(
         const val STATUS_TOO_LARGE = "tooLarge"
         val ID_PATTERN = Regex("[a-zA-Z0-9_-]{1,128}")
 
-        fun deleteQuietly(file: File) {
-            runCatching { file.delete() }
-        }
+        val SOURCE_NAME = Regex("cvt-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]source")
     }
 }

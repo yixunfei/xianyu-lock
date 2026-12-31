@@ -365,7 +365,7 @@ class _ToolboxManagedAsymmetricKeySelectorState
           children: <Widget>[
             Expanded(
               child: DropdownButtonFormField<String?>(
-                key: ValueKey<String?>(_selectedFingerprint),
+                key: ValueKey((_loadEpoch, _selectedFingerprint)),
                 initialValue: _selectedFingerprint,
                 isExpanded: true,
                 decoration: InputDecoration(

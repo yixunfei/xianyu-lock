@@ -31,7 +31,8 @@ mixin AsymmetricPageClipboard<TConfig extends AsymmetricPageConfig>
                   context,
                   'toolbox.crypto.common.sensitive_clipboard_copied',
                   params: <String, Object?>{
-                    'seconds': sensitiveClipboardClearSeconds.toString(),
+                    'seconds': asymmetricClipboardClearer.lastCopySeconds
+                        .toString(),
                   },
                 )
               : cryptoToolText(context, 'toolbox.crypto.asymmetric.copied'),

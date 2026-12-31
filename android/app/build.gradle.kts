@@ -151,6 +151,7 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["disableAnalytics"] = "true"
 
         externalNativeBuild {
             cmake {
@@ -226,6 +227,37 @@ android {
 // Read AGP's current outputs so stale APKs from earlier builds are ignored.
 androidComponents.onVariants { variant ->
     val suffix = variant.name.replaceFirstChar { it.uppercase() }
+    // The native QR endpoint reports unsupported. A Flutter plugin can add
+    // providers and runtime SDKs even when no Dart code imports the plugin.
+    variant.runtimeConfiguration.resolutionStrategy.eachDependency {
+        val blocked = when (requested.group) {
+            "com.google.mlkit", "com.google.android.datatransport" -> true
+            "com.google.android.gms" -> requested.name.startsWith("play-services-mlkit-") ||
+                requested.name.startsWith("play-services-measurement") ||
+                requested.name.startsWith("play-services-analytics")
+            "com.google.firebase" -> requested.name.startsWith("firebase-analytics")
+            else -> false
+        }
+        check(!blocked) { "Unexpected scanner or analytics dependency: $requested" }
+    }
+    val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+    val verifyPrivacy = tasks.register("verify${suffix}AppPrivacy") {
+        inputs.file(mergedManifest)
+        doLast {
+            val manifest = mergedManifest.get().asFile.readText()
+            for (entry in listOf(
+                "android.permission.CAMERA", "android.hardware.camera",
+                "com.google.android.gms.permission.AD_ID", "com.google.mlkit.",
+                "com.google.android.datatransport.", "com.google.android.gms.measurement.",
+                "com.google.firebase.analytics.",
+            )) {
+                check(entry !in manifest) { "Unexpected merged manifest entry: $entry" }
+            }
+        }
+    }
+    tasks.matching { it.name == "assemble$suffix" || it.name == "bundle$suffix" }
+        .configureEach { dependsOn(verifyPrivacy) }
+
     val apkDir = variant.artifacts.get(SingleArtifact.APK)
     val loader = variant.artifacts.getBuiltArtifactsLoader()
     val targets = flutterTargetAbis
@@ -278,12 +310,16 @@ flutter {
 dependencies {
     constraints {
         debugImplementation("com.google.guava:guava:33.8.0-android")
+        // Keep the versions previously selected via the scanner's transitive
+        // dependencies, without adding those libraries to a variant on our own.
+        implementation("androidx.exifinterface:exifinterface:1.4.2")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     }
-    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.biometric:biometric:1.1.0")
-    debugImplementation("androidx.test:core:1.6.1")
-    debugImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.test:core:1.7.0")
+    debugImplementation("androidx.test:runner:1.7.0")
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }

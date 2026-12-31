@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/io/document_source_failure.dart';
+import 'attachment_source_cleanup.dart';
 import '../../domain/secure_communication_limits.dart';
 import '../../../../services/secure_communication_recorded_send.dart';
 import '../../../../services/toolbox_picker_interaction.dart';
@@ -15,27 +16,20 @@ import '../../../../services/toolbox_platform_file_picker_interaction.dart';
 final class SecureCommunicationIosAttachmentSource {
   SecureCommunicationIosAttachmentSource._({
     required this.id,
-    required this.path,
+    required this._path,
     required this.length,
   });
 
   final String id;
-  final String path;
+  final String _path;
+  String get path =>
+      _cleanup.revoked ? (throw StateError('Attachment is released.')) : _path;
   final int length;
-  bool _released = false;
+  final _cleanup = AttachmentSourceCleanup();
 
-  Future<void> release() async {
-    if (_released) return;
-    _released = true;
-    try {
-      await SecureCommunicationIosAttachmentSourcePicker._invoke(
-        'release',
-        id,
-      ).timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // Native cleanup also runs when the host is closed.
-    }
-  }
+  Future<bool> release() => _cleanup.release(
+    () => SecureCommunicationIosAttachmentSourcePicker._invoke('release', id),
+  );
 }
 
 final class SecureCommunicationIosAttachmentSourcePicker {
@@ -50,6 +44,7 @@ final class SecureCommunicationIosAttachmentSourcePicker {
 
   static Future<SecureCommunicationIosAttachmentSource?> pick({
     required ToolboxPickerInteractionCoordinator coordinator,
+    void Function(AttachmentCleanupNotice)? onCleanup,
     int maxBytes = SecureCommunicationLimits.maxAttachmentBytes,
     Duration pickerTimeout = const Duration(seconds: 60),
   }) async {
@@ -59,6 +54,10 @@ final class SecureCommunicationIosAttachmentSourcePicker {
       throw ArgumentError.value(maxBytes, 'maxBytes');
     }
     final id = SecureCommunicationRecordedSend.newLogicalOperationId();
+    final cleanup = AttachmentPickerCleanup(
+      (method) => _invoke(method, id),
+      onCleanup,
+    );
     SecureCommunicationIosAttachmentSource? source;
     try {
       source =
@@ -68,12 +67,14 @@ final class SecureCommunicationIosAttachmentSourcePicker {
             interactionCoordinator: coordinator,
             purpose: 'communication-attachment-source',
             pickerTimeout: pickerTimeout,
+            reportPickerTimeout: true,
             picker: () async {
               final response = await _invoke(
                 'pick',
                 id,
                 arguments: {'maxBytes': maxBytes},
               );
+              cleanup.observe(response);
               final selected =
                   SecureCommunicationIosAttachmentSourcePicker.parseSelectedResponse(
                     response,
@@ -105,7 +106,7 @@ final class SecureCommunicationIosAttachmentSourcePicker {
           );
       return source;
     } finally {
-      if (source == null) await _cancel(id);
+      if (source == null) await cleanup.cancel();
     }
   }
 
@@ -163,13 +164,5 @@ final class SecureCommunicationIosAttachmentSourcePicker {
       throw const FormatException('Unbound Apple attachment source response.');
     }
     return raw.cast<Object?, Object?>();
-  }
-
-  static Future<void> _cancel(String id) async {
-    try {
-      await _invoke('cancel', id).timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // Native request cleanup is bounded by the picker lifecycle.
-    }
   }
 }

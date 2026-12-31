@@ -19,6 +19,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'test_process_runner.ps1')
 . (Join-Path $PSScriptRoot 'test_timing_report.ps1')
+. (Join-Path $PSScriptRoot 'test_coverage.ps1')
 
 function Get-NormalizedRelativePath {
   param(
@@ -28,9 +29,12 @@ function Get-NormalizedRelativePath {
     [string]$Path
   )
 
-  $rootUri = [Uri]((Resolve-Path -LiteralPath $Root).Path.TrimEnd('\') + '\')
-  $fileUri = [Uri](Resolve-Path -LiteralPath $Path).Path
-  return $rootUri.MakeRelativeUri($fileUri).ToString()
+  $prefix = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+  $fullPath = (Resolve-Path -LiteralPath $Path).Path
+  if (-not $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Test file is outside project root: $Path"
+  }
+  return $fullPath.Substring($prefix.Length).Replace('\', '/')
 }
 
 function Get-TestPathBatches {
@@ -96,14 +100,16 @@ $allRelativePaths = @{}
 foreach ($testPath in $allTests) {
   $relative = Get-NormalizedRelativePath -Root $root -Path $testPath.FullName
   $allRelativePaths[$relative] = $true
+  $source = [IO.File]::ReadAllText($testPath.FullName)
+  $tag = [regex]::Escape($config.slow_tag)
+  $tagged = $source -match ('(?m)^\s*@Tags\s*\(\s*(?:<String>\s*)?\[[^\]]*?[''"]' + $tag + '[''"]')
+  if ($tagged -ne $slowFiles.ContainsKey($relative)) {
+    throw "Slow tag and test_suites.json disagree: $relative (tagged=$tagged)"
+  }
 }
 foreach ($slowPath in @($slowFiles.Keys)) {
   if (-not $allRelativePaths.ContainsKey($slowPath)) {
     throw "Configured slow test file does not exist: $slowPath"
-  }
-  $slowSource = Get-Content -LiteralPath (Join-Path $root $slowPath) -Raw
-  if ($slowSource -notmatch "@Tags\(<String>\['$([regex]::Escape($config.slow_tag))'\]\)") {
-    throw "Configured slow test file is missing its slow tag: $slowPath"
   }
 }
 foreach ($fastPath in @($fastFiles.Keys)) {
@@ -200,6 +206,10 @@ $pathBatches = @(if ($Suite -ne 'full') {
   })
 $reportDirectory = Join-Path $root 'build/reports/tests'
 New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+$coveragePaths = New-Object System.Collections.Generic.List[string]
+if ($Coverage -and @($FlutterArgs | Where-Object { $_ -match '^--coverage-path(=|$)' }).Count) {
+  throw 'Use -Coverage without a custom --coverage-path for managed coverage.'
+}
 $eventPaths = New-Object System.Collections.Generic.List[string]
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 try {
@@ -224,7 +234,9 @@ try {
     }
     $arguments += @('--reporter', $Reporter)
     if ($Coverage) {
-      $arguments += '--coverage'
+      $coveragePath = Join-Path $reportDirectory ('.coverage-{0}-{1}.info' -f [guid]::NewGuid(), $batchIndex)
+      $coveragePaths.Add($coveragePath)
+      $arguments += @('--coverage', "--coverage-path=$coveragePath")
     }
     $eventPath = Join-Path `
       $reportDirectory `
@@ -235,6 +247,9 @@ try {
       $arguments += $FlutterArgs
     }
 
+    if ($Reporter -eq 'json') {
+      Write-Output ('{"type":"cvtBatch","batch":' + $batchIndex + '}')
+    }
     $exitCode = Invoke-TestProcess `
       -Executable 'flutter' `
       -Arguments $arguments `
@@ -247,6 +262,9 @@ try {
     }
   }
   $stopwatch.Stop()
+  if ($Coverage) {
+    Merge-CvtCoverage -Paths $coveragePaths.ToArray() -Destination (Join-Path $root 'coverage/lcov.info')
+  }
   $timingPath = Join-Path $reportDirectory ("$Suite-timing.json")
   Write-TestTimingReport `
     -Suite $Suite `
@@ -261,7 +279,7 @@ try {
   }
 } finally {
   $stopwatch.Stop()
-  foreach ($eventPath in $eventPaths) {
+  foreach ($eventPath in @($eventPaths.ToArray()) + @($coveragePaths.ToArray())) {
     Remove-Item -LiteralPath $eventPath -Force -ErrorAction SilentlyContinue
   }
 }

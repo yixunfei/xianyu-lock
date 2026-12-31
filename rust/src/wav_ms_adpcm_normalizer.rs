@@ -275,7 +275,7 @@ impl ChannelState {
         self.sample1 = sample;
         let adapted =
             (i64::from(ADAPTATION_TABLE[usize::from(nibble)]) * i64::from(self.delta)) >> 8;
-        self.delta = (adapted as i32).max(MIN_ADAPTATION_DELTA);
+        self.delta = adapted.clamp(i64::from(MIN_ADAPTATION_DELTA), i64::from(i32::MAX)) as i32;
         sample
     }
 }
@@ -326,6 +326,19 @@ const ADAPTATION_TABLE: [i32; 16] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_adaptation_does_not_wrap_to_minimum() {
+        let mut state = ChannelState {
+            delta: 20,
+            ..ChannelState::EMPTY
+        };
+        for _ in 0..17 {
+            state.decode(8);
+        }
+        assert_eq!(state.decode(1), i32::from(i16::MAX));
+        assert_eq!(state.decode(15), i32::from(i16::MIN));
+    }
 
     const STANDARD_COEFFICIENTS: [i16; 14] = [
         256, 0, 512, -256, 0, 0, 192, 64, 240, 0, 460, -208, 392, -232,

@@ -9,11 +9,8 @@ description = "Isolated native SQLCipher build and page-encryption probe"
 
 [dependencies]
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
-thiserror = "=2.0.20"
-zeroize = "=1.9.0"
+thiserror = "=2.0.28"
+zeroize = "=1.9.2"
 
 [workspace]
 resolver = "2"
-
-[patch.crates-io]
-openssl-sys = { path = "../../rust/third_party/openssl-sys" }

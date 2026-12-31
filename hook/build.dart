@@ -16,17 +16,22 @@ void main(List<String> args) async {
     final rustInput = _rustBuildInput(input);
     final cargoEnvironment = <String, String>{
       ...await windowsAndroidRustEnvironment(rustInput),
+      'LIBSQLITE3_FLAGS': sqlCipherCompileFlags(
+        Platform.environment['LIBSQLITE3_FLAGS'],
+      ),
       // Rust and the native dependencies must link against the same iOS
       // runtime as the Flutter asset, including its stack probe symbols.
       if (rustInput.config.buildCodeAssets &&
           rustInput.config.code.targetOS == OS.iOS)
-        'IPHONEOS_DEPLOYMENT_TARGET':
-            '${rustInput.config.code.iOS.targetVersion}.0',
+        'IPHONEOS_DEPLOYMENT_TARGET': iosDeploymentTarget(
+          rustInput.config.code.iOS.deploymentVersion,
+        ),
     };
     try {
       await RustBuilder(
         assetName: 'src/services/crypto_native/crypto_native_bindings.dart',
         features: _secureCommunicationFeatures,
+        extraCargoBuildArgs: const ['--locked'],
         extraCargoEnvironmentVariables: cargoEnvironment,
       ).run(input: rustInput, output: output);
     } on RustBuildException catch (error) {
@@ -46,6 +51,19 @@ void main(List<String> args) async {
     }
   });
 }
+
+// Suppress SQLCipher diagnostics from the first native initialization.
+String sqlCipherCompileFlags(String? inherited) => [
+  if (inherited != null && inherited.trim().isNotEmpty) inherited.trim(),
+  '-DSQLCIPHER_OMIT_DEFAULT_LOGGING',
+].join(' ');
+
+/// Format the deployment version as a numeric compiler argument.
+String iosDeploymentTarget(AppleVersion version) => [
+  version.major,
+  version.minor,
+  if (version.patch != 0) version.patch,
+].join('.');
 
 /// The standard hooks output root is long enough to break OpenSSL's vendored
 /// build on Windows before Cargo emits the native asset. Keep the same public

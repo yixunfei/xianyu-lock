@@ -573,7 +573,7 @@ forbidRegex(
 );
 requireText(
   android,
-  'val description = clipboard.primaryClipDescription ?: return false',
+  'val description = clipboard.primaryClipDescription ?: return null',
   'Android cleanup must compare only ClipDescription ownership metadata',
 );
 const androidOwnershipCheck = section(
@@ -599,6 +599,17 @@ const androidTimer = section(
   'private fun clipboardDescriptionHasOwnership(',
   'Android owned-cleanup timer',
 );
+requireOrdered(android, [
+  'override fun onWindowFocusChanged(',
+  'pendingClipboardExpiry?.due(SystemClock.elapsedRealtime()) == true',
+  'pendingClipboardCleanup?.run()',
+], 'Android must reconsider expired ownership on focus recovery');
+requireOrdered(androidTimer, [
+  'generation != clipboardCleanupGeneration',
+  'expiry.nextDelay(SystemClock.elapsedRealtime(), hasWindowFocus())',
+  'val owned = clipboardDescriptionHasOwnership(clipboard, ownershipId)',
+  'if (owned == true) clearPrimaryClipboardWithoutReading(clipboard)',
+], 'Android retries must check current ownership and never clear an unknown clip');
 requireText(
   androidTimer,
   'clipboardDescriptionHasOwnership(clipboard, ownershipId)',
@@ -930,12 +941,22 @@ requireText(
   'return const ToolboxClipboardWriteResult.indeterminate();',
   'Dart native exceptions must not become known-not-written fallback permission',
 );
+requireOrdered(dartServiceImplementation, [
+  'Future<void> write() async',
+  'await clearing.timeout(_methodTimeout)',
+  '_pendingClear != null || !_isCurrentWrite(writeGeneration)',
+  'throw StateError(',
+  'await _ordinaryWriter(text)',
+  'write().then(',
+  'await completion.future.timeout(',
+], 'Dart ordinary writes must wait for cleanup, refuse superseded writes, and bound completion');
 for (const token of [
   'ToolboxSecureClipboardErrorCode.malformedUnicode',
   'ToolboxSecureClipboardErrorCode.textTooLarge',
   'utf8Bytes > maximumUtf8Bytes - bytesToAdd',
-  'ttl.inMilliseconds % Duration.millisecondsPerSecond != 0',
-  'Future<void>.sync(() => _ordinaryWriter(text))',
+  'ttl <= Duration.zero',
+  'ttl.inMicroseconds % Duration.microsecondsPerSecond != 0',
+  'ttl.inSeconds > toolboxSecureClipboardMaximumTtlSeconds',
   '.timeout(_methodTimeout',
   'timedOut = true',
   '_writeGeneration',
@@ -1103,7 +1124,7 @@ const authenticatorV1Ui = readRequired(authenticatorV1UiPath);
 const authenticatorNativeCodeAction = section(
   authenticatorV1Ui,
   'Future<void> _runCodeAction(',
-  'Future<bool> _confirmHotp(',
+  'Future<void> _changeCredential()',
   'Authenticator v1 native OTP reveal/copy flow',
 );
 requireOrdered(
@@ -1111,7 +1132,8 @@ requireOrdered(
   [
     '!await _ensureCredentialProtection(_maximumSeedBytes)',
     '!await _authorize(workspace: workspace, write: write)',
-    'if (write && !await _confirmHotp(account))',
+    'if (write &&',
+    '(!mounted || !await confirmAuthenticatorHotp(context, account))',
     'await _clipboard.authorizeHandleOnlyCopy(',
     '? await _persistence.consumeHotp(',
     ': workspace.session.generateTotp(',
@@ -1242,6 +1264,8 @@ for (const [platform, content, tokens] of [
     'DecodeClipboard(call.arguments())',
     'ReadCredential(configuration->handle, &characters)',
     'clipboard_lease_.Write(',
+    'clipboard_lease_.FinishCredentialWrite(clipboard_outcome)',
+    'outcome.status = "clipboardUnconfirmed"',
     '::SecureZeroMemory(characters.data()',
     'clipboard_lease_.ClearOwned(clipboard_ownership_id_);',
   ]],

@@ -5,17 +5,24 @@ import 'package:meta/meta.dart';
 
 import 'authenticator_file_store_contracts.dart';
 
+typedef AuthenticatorManagedRecovery = ({
+  File file,
+  ToolboxAuthenticatorRepositoryFileVersion version,
+});
+
 @internal
 final class AuthenticatorRecoverySidecar {
   const AuthenticatorRecoverySidecar({
     required this.file,
     required this.kind,
     required this.length,
+    this.version,
   });
 
   final File file;
   final ToolboxAuthenticatorRepositoryRecoveryCandidateKind kind;
   final int length;
+  final ToolboxAuthenticatorRepositoryFileVersion? version;
 }
 
 @internal

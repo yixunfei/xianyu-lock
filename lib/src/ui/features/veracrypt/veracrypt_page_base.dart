@@ -225,6 +225,8 @@ abstract interface class VeraCryptPageOperations {
 
   Future<void> veraCryptCommitWorkspace();
 
+  Future<bool> veraCryptReleaseWorkspaceForChange();
+
   Future<void> veraCryptAbandonWorkspace();
 
   Future<void> veraCryptImportFiles();
@@ -318,6 +320,24 @@ abstract class VeraCryptPageStateBase<T extends VeraCryptPageConfig>
     )
     open,
   });
+
+  bool get veraCryptCanCommitWorkspace {
+    final manifest = veraCryptWorkspaceManifest;
+    if (manifest == null ||
+        veraCryptSelectedFilePath == null ||
+        veraCryptWorkspaceBoundContainer != veraCryptSelectedFilePath) {
+      return false;
+    }
+    if (manifest.hasPendingCommit) return true;
+    // A commit closes the browser session and clears the selected entry.
+    // A newer edit still belongs to the same bound container and volume.
+    return veraCryptWorkspaceMatchesSelection() ||
+        (veraCryptFsSession == null &&
+            veraCryptFsSelectedEntry == null &&
+            manifest.volumeTarget == veraCryptVolumeTarget &&
+            veraCryptWorkspaceChangeStatus ==
+                ToolboxVeraCryptWorkspaceChangeStatus.dirty);
+  }
 
   bool veraCryptWorkspaceMatchesSelection() {
     final manifest = veraCryptWorkspaceManifest;
@@ -512,6 +532,7 @@ abstract class VeraCryptPageStateBase<T extends VeraCryptPageConfig>
   ToolboxVeraCryptCreateProgress? veraCryptCreateProgress;
   VeraCryptCreateWorkerOperation? veraCryptActiveCreateOperation;
   bool veraCryptCreateBusy = false;
+  VoidCallback? veraCryptCancelProviderExport;
   String? veraCryptCreateStatus;
   String? veraCryptSelectedFilePath;
   String? veraCryptSelectedFileName;

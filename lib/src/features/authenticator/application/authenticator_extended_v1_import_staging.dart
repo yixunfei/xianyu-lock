@@ -40,7 +40,9 @@ final class AuthenticatorExtendedV1ImportStaging {
         workspaceId.length > 128 ||
         operationEpoch < 0) {
       artifact.dispose();
-      throw ArgumentError('Invalid Extended Authenticator v1 import staging binding.');
+      throw ArgumentError(
+        'Invalid Extended Authenticator v1 import staging binding.',
+      );
     }
   }
 
@@ -118,7 +120,8 @@ final class AuthenticatorExtendedV1ImportStaging {
 
   AuthenticatorExtendedV1ImportArtifact _requireReady() {
     final artifact = _artifact;
-    if (artifact == null || _state != AuthenticatorExtendedV1ImportStagingState.ready) {
+    if (artifact == null ||
+        _state != AuthenticatorExtendedV1ImportStagingState.ready) {
       throw StateError('Extended Authenticator v1 import staging is closed.');
     }
     return artifact;

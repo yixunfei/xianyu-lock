@@ -23,6 +23,10 @@ class SecureCommunicationPairingWindow final {
   static LRESULT CALLBACK WindowProcedure(HWND, UINT, WPARAM, LPARAM);
   bool Check() noexcept;
   void Paint();
+  void Scroll(int offset);
+  void Key(WPARAM key);
+  RECT ControlRect(int index) const;
+  void Activate(int index);
   void Click(int x, int y);
   void Finish(const char* status);
   HWND owner_;
@@ -34,6 +38,10 @@ class SecureCommunicationPairingWindow final {
   size_t digits_ = 0;
   ULONGLONG started_ = 0;
   double scale_ = 1;
+  int scroll_ = 0;
+  int max_scroll_ = 0;
+  int focused_ = -1;
+  int wheel_remainder_ = 0;
   bool admitted_ = false;
   bool finished_ = false;
   Completion completion_;

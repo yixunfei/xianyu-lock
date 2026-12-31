@@ -30,7 +30,7 @@ internal class SecureBleGattReceiver(private val context: Context, private val t
     @Volatile var cleanupFailed = false
         private set
 
-    fun receive(): List<ByteArray> {
+    fun receive(deliver: (List<ByteArray>) -> Unit) {
         try {
             checkPermission()
             openServer()
@@ -38,13 +38,14 @@ internal class SecureBleGattReceiver(private val context: Context, private val t
             advertise()
             operation.await(advertisingReady, 5000, "ble_advertising_timeout")
             operation.await(receiptRead, timeout, "ble_receive_timeout")
-            // Keep the response alive until the sender closes, bounded by the same task budget.
+            // Commit an independent copy before disconnect or slow server shutdown.
+            deliver(inbox.takeFrames(receiptPeer ?: throw SecureBleFailure("ble_capsule_incomplete")))
+            // Keep the response alive until the sender closes, with only a short grace period.
             try {
-                operation.await(disconnected, timeout, "ble_receive_timeout")
+                operation.await(disconnected, 150L, "ble_receive_timeout")
             } catch (error: SecureBleFailure) {
                 if (error.code != "ble_total_timeout" && error.code != "ble_receive_timeout") throw error
             }
-            return inbox.takeFrames(receiptPeer ?: throw SecureBleFailure("ble_capsule_incomplete"))
         } finally {
             try { closeResources() } finally {
                 inbox.clear()

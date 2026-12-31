@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../../../core/io/windows_selected_file.dart';
 import '../../../../core/security/sensitive_bytes.dart';
 
 import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native_sha256.dart'
@@ -234,6 +235,25 @@ final class ToolboxVeraCryptWorkspaceStore {
     await _deleteLeafIfOwned(await _dirtyMarker(workspaceId));
   }
 
+  Future<ToolboxVeraCryptWorkspaceCommitResult> confirmUnchanged(
+    ToolboxVeraCryptWorkspaceManifest manifest,
+    int nowMicros,
+  ) async {
+    await clearDirty(manifest.workspaceId);
+    final current = manifest.status == ToolboxVeraCryptWorkspaceStatus.ready
+        ? manifest
+        : await save(
+            manifest.copyWith(
+              updatedMicrosUtc: nowMicros,
+              status: ToolboxVeraCryptWorkspaceStatus.ready,
+            ),
+          );
+    return ToolboxVeraCryptWorkspaceCommitResult(
+      status: ToolboxVeraCryptWorkspaceCommitStatus.unchanged,
+      manifest: current,
+    );
+  }
+
   Future<bool> hasDirtyMarker(String workspaceId) async {
     final marker = await _dirtyMarker(workspaceId);
     return FileSystemEntity.type(
@@ -269,12 +289,66 @@ final class ToolboxVeraCryptWorkspaceStore {
     );
   }
 
-  Future<void> deleteWorkspace(String workspaceId) async {
+  Future<void> deleteWorkspace(String workspaceId) =>
+      _deleteWorkspace(workspaceId);
+
+  /// Compare the generation and live contents under the store's write queue.
+  /// Keep a newer generation intact even if the previous edit was committed.
+  Future<ToolboxVeraCryptWorkspaceManifest?> deleteCommittedWorkspace(
+    ToolboxVeraCryptWorkspaceManifest expected, {
+    required Future<void> Function() revoke,
+    required Future<bool> Function(File) verifyStage,
+    required int Function() nowMicros,
+  }) {
+    return _deleteWorkspace(
+      expected.workspaceId,
+      removeCommittedStage: (current, file) async {
+        if (current.generation != expected.generation ||
+            current.hasPendingCommit ||
+            current.status != ToolboxVeraCryptWorkspaceStatus.ready) {
+          return current;
+        }
+        await revoke();
+        // Keep the manifest slots until the checked file is gone. On Windows
+        // the editor can still access the stage independently of the provider.
+        if (Platform.isWindows) {
+          final removed = await WindowsSelectedFile.removeCommittedStage(
+            file,
+            expected.baselineSize,
+            expected.baselineSha256,
+          );
+          if (removed && !await file.exists()) return null;
+        } else if (await verifyStage(file)) {
+          await _deleteEntityWithoutFollowing(file);
+          if (!await file.exists()) return null;
+        }
+        await markDirty(current.workspaceId);
+        return _saveUnlocked(
+          current.copyWith(
+            updatedMicrosUtc: nowMicros(),
+            status: ToolboxVeraCryptWorkspaceStatus.dirty,
+            providerEnabled: false,
+          ),
+        );
+      },
+    );
+  }
+
+  Future<ToolboxVeraCryptWorkspaceManifest?> _deleteWorkspace(
+    String workspaceId, {
+    Future<ToolboxVeraCryptWorkspaceManifest?> Function(
+      ToolboxVeraCryptWorkspaceManifest,
+      File,
+    )?
+    removeCommittedStage,
+  }) {
     _validateWorkspaceId(workspaceId);
-    final operation = _writeTail.then<void>((_) async {
+    final operation = _writeTail.then<ToolboxVeraCryptWorkspaceManifest?>((
+      _,
+    ) async {
       final directory = await _workspaceDirectory(workspaceId);
       if (directory == null) {
-        return;
+        return null;
       }
       final slots = await _readManifestSlots(directory);
       final manifest = _selectManifest(slots.$1, slots.$2)?.manifest;
@@ -284,7 +358,8 @@ final class ToolboxVeraCryptWorkspaceStore {
         _dirtyMarkerName,
         if (manifest != null) manifest.stageFileName,
       };
-      await for (final entity in directory.list(followLinks: false)) {
+      final entries = await directory.list(followLinks: false).toList();
+      for (final entity in entries) {
         final name = path.basename(entity.path);
         if (_snapshotPattern.hasMatch(name)) {
           allowed.add(name);
@@ -300,9 +375,22 @@ final class ToolboxVeraCryptWorkspaceStore {
             'VeraCrypt workspace contains an unexpected entry.',
           );
         }
+      }
+      if (removeCommittedStage != null) {
+        if (manifest == null) {
+          throw const FileSystemException('VeraCrypt workspace was not found.');
+        }
+        final file = File(path.join(directory.path, manifest.stageFileName));
+        final retained = await removeCommittedStage(manifest, file);
+        if (retained != null) return retained;
+        // Never delete a later replacement at this path during the sweep.
+        entries.removeWhere((entity) => entity.path == file.path);
+      }
+      for (final entity in entries) {
         await _deleteEntityWithoutFollowing(entity);
       }
       await directory.delete();
+      return null;
     });
     _writeTail = operation.then<void>(
       (_) {},

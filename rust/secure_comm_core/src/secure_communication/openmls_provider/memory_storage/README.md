@@ -2,7 +2,7 @@
 
 `provider.rs` adapts the stable `StorageProvider<CURRENT_VERSION>` methods and
 row labels from `openmls_memory_storage` 0.6.0 (OpenMLS Authors, MIT). The source
-matches the project's OpenMLS 0.9.0 and storage-trait 0.6.0 dependencies. Attribution is retained
+matches the project's OpenMLS 0.9.2 and storage-trait 0.6.0 dependencies. Attribution is retained
 in `LICENSE-MIT`; disabled draft-protocol and upstream test logging paths are
 not included.
 

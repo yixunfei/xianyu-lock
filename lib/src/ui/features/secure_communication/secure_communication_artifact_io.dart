@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as path;
 
+import '../../../services/picker_cache_copy.dart';
 import '../../../services/toolbox_picker_interaction.dart';
 import '../../../services/toolbox_platform_file_picker_interaction.dart';
 import '../../../services/secure_communication_recorded_file_save.dart';
@@ -174,17 +175,7 @@ final class SecureCommunicationArtifactIo {
   Future<Uint8List?> pick() => runPurposeBoundPlatformFilePicker<Uint8List>(
     interactionCoordinator: coordinator,
     purpose: 'communication-artifact-import',
-    picker: () async {
-      final result = await FilePicker.pickFiles(
-        lockParentWindow: true,
-        allowMultiple: false,
-        withData: false,
-        withReadStream: true,
-      );
-      return result == null || result.files.isEmpty
-          ? null
-          : result.files.single;
-    },
+    picker: pickScopedPlatformFile,
     materialize: _read,
     disposeMaterialized: (_) {},
   );
@@ -205,17 +196,7 @@ final class SecureCommunicationArtifactIo {
     final bytes = await runPurposeBoundPlatformFilePicker<Uint8List>(
       interactionCoordinator: coordinator,
       purpose: 'identity-recovery-import',
-      picker: () async {
-        final result = await FilePicker.pickFiles(
-          lockParentWindow: true,
-          allowMultiple: false,
-          withData: false,
-          withReadStream: true,
-        );
-        return result == null || result.files.isEmpty
-            ? null
-            : result.files.single;
-      },
+      picker: pickScopedPlatformFile,
       materialize: (file) async {
         if (file.size >
             SecureCommunicationLimits.maxIdentityRecoveryBytes + 64) {

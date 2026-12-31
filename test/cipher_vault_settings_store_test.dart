@@ -26,6 +26,33 @@ void main() {
     store = CipherVaultSettingsStore(directoryProvider: () async => directory);
   });
 
+  test(
+    'a failed theme write leaves the same option available for retry',
+    () async {
+      var fail = true;
+      final controller = CipherVaultSettingsController(
+        settingsStore: CipherVaultSettingsStore(
+          directoryProvider: () async {
+            if (fail) throw const FileSystemException('offline');
+            return directory;
+          },
+        ),
+      );
+      addTearDown(controller.dispose);
+      expect(
+        await controller.setTheme(CipherVaultThemePreference.dark),
+        isFalse,
+      );
+      expect(controller.theme, CipherVaultThemePreference.system);
+      fail = false;
+      expect(
+        await controller.setTheme(CipherVaultThemePreference.dark),
+        isTrue,
+      );
+      expect(controller.theme, CipherVaultThemePreference.dark);
+    },
+  );
+
   tearDown(() async {
     if (await directory.exists()) {
       await directory.delete(recursive: true);

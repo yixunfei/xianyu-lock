@@ -98,9 +98,7 @@ final class FileCryptoAndroidContentUriMaterializer {
         whenCancelled.then<_ContentUriOutcome>(
           (_) => const _ContentUriCancelled(),
         ),
-        Future<void>.delayed(timeout)
-            .then<_ContentUriOutcome>((_) => const _ContentUriTimedOut()),
-      ]);
+      ]).timeout(timeout, onTimeout: () => const _ContentUriTimedOut());
       if (outcome is _ContentUriCancelled) {
         await _cancelBounded(requestId);
         throw const ToolboxSecurityWorkCancelledException();

@@ -198,6 +198,13 @@ enum TextSteganographyCarrierPoolBudget {
   );
 
   final int maximumSourceBytes;
+
+  // Only admitted carriers can change. A rewritten full-width space can
+  // add one UTF-8 space (three bytes) per slot at the encoding boundary.
+  int get maximumOutputBytes =>
+      maximumSourceBytes +
+      TextSteganographyProfile.maximumCarriers *
+          TextSteganographyProfile.maximumCarrierUtf8Bytes;
   final int maximumEntries;
   final String displayName;
 

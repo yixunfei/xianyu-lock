@@ -388,6 +388,7 @@ mixin FileCryptoPageDecryption<TConfig extends FileCryptoPageConfig>
             await fileCryptoExportTemporaryOutputAdmitted(
               sourcePath: source,
               targetPath: target,
+              allowReplacement: false,
               expectedSha256: result.sha256,
               normalizePrivateTimestamps: false,
             );

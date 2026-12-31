@@ -5,7 +5,30 @@ import 'package:cipher_vault_toolbox/src/features/authenticator/infrastructure/o
 import 'package:cipher_vault_toolbox/src/features/authenticator/domain/authenticator_extended_v1_account.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/native_credential_test_support.dart';
+
 void main() {
+  test('native protected URI is borrowed and disposed exactly once', () async {
+    const codec = AuthenticatorNativeOtpAuthCodec();
+    final handle = AuthenticatorNativeUriHandle(
+      createNativeTestCredential(
+        'otpauth://totp/Example:demo?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example',
+      ),
+    );
+    try {
+      final result = await codec.parseProtectedUri(protectedUri: handle);
+      expect(result?.metadata.accountName, 'demo');
+      result?.dispose();
+      expect(handle.isDisposed, isFalse);
+    } finally {
+      handle.dispose();
+    }
+    expect(handle.isDisposed, isTrue);
+    await expectLater(
+      codec.parseProtectedUri(protectedUri: handle),
+      throwsArgumentError,
+    );
+  });
   test('decodes bounded native TOTP metadata projection', () {
     final bytes = _metadata(
       type: 0,

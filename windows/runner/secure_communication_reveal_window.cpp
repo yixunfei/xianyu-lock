@@ -171,7 +171,11 @@ class RevealWindow final {
       case WM_COPY: case WM_CUT: case WM_PASTE: return 0;
       case WM_PAINT: state->Paint(); return 0;
       case WM_TIMER: state->Tick(); return 0;
-      case WM_MOUSEWHEEL: state->Scroll(-GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * 60); return 0;
+      case WM_MOUSEWHEEL:
+        state->wheel_remainder_ -= GET_WHEEL_DELTA_WPARAM(wparam) * 60;
+        state->Scroll(state->wheel_remainder_ / WHEEL_DELTA);
+        state->wheel_remainder_ %= WHEEL_DELTA;
+        return 0;
       case WM_VSCROLL:
         if (LOWORD(wparam) == SB_LINEUP) state->Scroll(-24);
         else if (LOWORD(wparam) == SB_LINEDOWN) state->Scroll(24);
@@ -220,6 +224,7 @@ class RevealWindow final {
   size_t bytes_ = 0;
   double scale_ = 1;
   int scroll_ = 0;
+  int wheel_remainder_ = 0;
   int maximum_scroll_ = 0;
   bool admitted_ = false;
   bool finished_ = false;

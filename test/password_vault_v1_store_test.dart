@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -50,6 +51,41 @@ void _registerPasswordVaultV1StoreFixture() {
 }
 
 void _registerPasswordVaultV1StoreLifecycleTests() {
+  test(
+    'inventory never prunes a concurrent creation in another store',
+    () async {
+      final paused = Completer<void>();
+      final resume = Completer<void>();
+      var calls = 0;
+      final reader = PasswordVaultV1Store(
+        applicationSupportDirectory: () async {
+          if (++calls == 2) {
+            paused.complete();
+            await resume.future;
+          }
+          return directory;
+        },
+        catalogStore: ToolboxPasswordVaultCatalogStore(
+          directoryProvider: () async => directory,
+        ),
+      );
+      final scan = reader.inspectCatalogStorage();
+      await paused.future;
+      final bytes = _container(0x11);
+      final creation = store.create(
+        displayName: 'Concurrent',
+        passwordHint: '',
+        encryptedContainer: bytes,
+      );
+      await Future<void>.delayed(Duration.zero);
+      resume.complete();
+      expect((await scan).removedCatalogVaultIds, isEmpty);
+      final created = await creation;
+      expect((await reader.list()).single.vaultId, created.entry.vaultId);
+      expect((await store.read(created.entry)).bytes, bytes);
+    },
+  );
+
   test('create read and CAS update preserve only v1 containers', () async {
     final first = _container(0x11);
     final created = await store.create(

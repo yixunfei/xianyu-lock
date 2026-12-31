@@ -410,7 +410,7 @@ mixin VeraCryptPageFilesystem<TConfig extends VeraCryptPageConfig>
   @override
   Future<void> veraCryptSelectEntry(ToolboxVeraCryptFat32Entry entry) async {
     final volume = veraCryptFsVolume;
-    if (volume == null) {
+    if (volume == null || veraCryptWorkspaceBusy) {
       return;
     }
     if (entry.isDirectory) {

@@ -65,6 +65,7 @@ mixin VeraCryptPageSensitiveResources<TConfig extends VeraCryptPageConfig>
     veraCryptPendingSaveIndeterminate = false;
     setState(() {
       veraCryptCreateBusy = false;
+      veraCryptCreateProgress = null;
       veraCryptFsExportBusy = false;
       veraCryptCreateStatus = null;
       veraCryptFsStatus = null;

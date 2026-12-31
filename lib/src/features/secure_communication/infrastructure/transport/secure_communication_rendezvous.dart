@@ -64,8 +64,9 @@ final class SecureCommunicationRendezvousClient
   final _active = <SecureMailboxExchange>{};
   final _cancelEvents = StreamController<void>.broadcast(sync: true);
   int _cancelGeneration = 0;
-  String? _cleanupRoute;
-  Future<void>? _cleanup;
+  // A single room is retired once. Both the transport and its controller
+  // may observe the same failure, even after the deletion budget expired.
+  final _cleanup = Expando<Future<void>>();
   static const _maxOfferBytes = 4096;
 
   @override
@@ -111,9 +112,15 @@ final class SecureCommunicationRendezvousClient
       final raw = jsonDecode(utf8.decode(response.body));
       if (raw is! Map<String, dynamic> ||
           raw.length != 6 ||
+          raw['version'] is! int ||
           raw['version'] != 1 ||
+          raw['route'] is! String ||
+          raw['creatorToken'] is! String ||
+          raw['peerToken'] is! String ||
           raw['bindingDigest'] != expectedDigest ||
-          raw['expires'] is! int) {
+          raw['expires'] is! int ||
+          (raw['expires'] as int) <= 0 ||
+          (raw['expires'] as int) > 8640000000000) {
         throw const FormatException('Invalid rendezvous room response.');
       }
       final expires = DateTime.fromMillisecondsSinceEpoch(
@@ -136,6 +143,8 @@ final class SecureCommunicationRendezvousClient
         expiresAt: expires,
         creator: true,
       );
+    } on ArgumentError {
+      throw const FormatException('Invalid rendezvous room response.');
     } finally {
       wipeSensitiveListBestEffort(response.body);
     }
@@ -156,12 +165,14 @@ final class SecureCommunicationRendezvousClient
       body: signedOffer,
       headers: {
         ..._authHeaders(room.token),
+        'content-type': 'application/octet-stream',
         'x-cvt-binding-digest': _base64Url(room.bindingDigest),
       },
       maximumBytes: 128,
       timeout: _roomBudget(room, const Duration(seconds: 15)),
       exactBytes: 0,
     );
+    _checkExistingRoom(response);
     _discardStatus(response, 204);
     _ensureRoom(room);
   }
@@ -188,6 +199,7 @@ final class SecureCommunicationRendezvousClient
       exactBytes: null,
       cancellation: cancellation,
     );
+    _checkExistingRoom(response);
     try {
       _ensureRoom(room);
       if (response.statusCode == 204) return null;
@@ -291,23 +303,7 @@ final class SecureCommunicationRendezvousClient
 
   @override
   Future<void> closeRoom(CommunicationRendezvousRoom room) {
-    if (_cleanupRoute == room.route && _cleanup != null) return _cleanup!;
-    _cleanupRoute = room.route;
-    final cleanup = _deleteRoom(room);
-    _cleanup = cleanup;
-    unawaited(
-      cleanup.then<void>(
-        (_) => _forgetCleanup(cleanup),
-        onError: (Object error, StackTrace stack) => _forgetCleanup(cleanup),
-      ),
-    );
-    return cleanup;
-  }
-
-  void _forgetCleanup(Future<void> cleanup) {
-    if (!identical(_cleanup, cleanup)) return;
-    _cleanup = null;
-    _cleanupRoute = null;
+    return _cleanup[room] ??= _deleteRoom(room);
   }
 
   Future<void> _deleteRoom(CommunicationRendezvousRoom room) async {
@@ -429,6 +425,13 @@ final class SecureCommunicationRendezvousClient
     'accept-encoding': 'identity',
     'cache-control': 'no-store',
   };
+
+  void _checkExistingRoom(SecureMailboxResponse response) {
+    if (response.statusCode == 404 || response.statusCode == 410) {
+      wipeSensitiveListBestEffort(response.body);
+      throw const SecureCommunicationRendezvousException(410);
+    }
+  }
 
   void _discardStatus(SecureMailboxResponse response, int expected) {
     try {

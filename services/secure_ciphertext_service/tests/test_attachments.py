@@ -23,17 +23,22 @@ class AttachmentRoutesTests(unittest.TestCase):
         self.directory.cleanup()
 
     def test_exact_chunk_geometry_and_repeatable_get(self):
-        descriptor = provision_attachment(self.store, "01" * 16, 7, 3, 60)
-        self.assertEqual(descriptor["chunkBytes"], 3)
+        descriptor = provision_attachment(self.store, "01" * 16, 131073, 65536, 60)
+        self.assertEqual(descriptor["chunkBytes"], 65536)
         self.assertEqual(len(set(descriptor["routes"])), 3)
         for index, route in enumerate(descriptor["routes"]):
-            size = 19 if index < 2 else 17
+            size = 65552 if index < 2 else 17
             chunk = bytes([index]) * size
             self.assertEqual(self.store.transact("PUT", route, chunk[:-1])[0], 400)
             self.assertEqual(self.store.transact("PUT", route, chunk)[0], 201)
             self.assertEqual(self.store.transact("GET", route), (200, chunk))
             self.assertEqual(CiphertextStore(self.path).transact("GET", route), (200, chunk))
             self.assertEqual(self.store.transact("PUT", route, chunk)[0], 412)
+
+    def test_minimum_only_applies_to_multiple_chunks(self):
+        self.assertEqual(len(provision_attachment(self.store, "01" * 16, 7, 7, 60)["routes"]), 1)
+        with self.assertRaises(ValueError):
+            provision_attachment(self.store, "01" * 16, 65536, 65535, 60)
 
     def test_capacity_failure_leaves_no_partial_allocation(self):
         with patch("store.MAX_STORED_BYTES", 20):

@@ -52,9 +52,14 @@ void main() {
     );
     final oldMarker = Uint8List.fromList(bytes);
     oldMarker.setRange(0, 8, utf8.encode('CVTAUTN1'));
-    expect(() => decodeAuthenticatorExtendedV1Index(oldMarker), throwsFormatException);
     expect(
-      () => decodeAuthenticatorExtendedV1Index(Uint8List.fromList(<int>[...bytes, 0])),
+      () => decodeAuthenticatorExtendedV1Index(oldMarker),
+      throwsFormatException,
+    );
+    expect(
+      () => decodeAuthenticatorExtendedV1Index(
+        Uint8List.fromList(<int>[...bytes, 0]),
+      ),
       throwsFormatException,
     );
   });

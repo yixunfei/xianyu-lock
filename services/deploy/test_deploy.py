@@ -35,6 +35,35 @@ from backup_store import backup
 from restore_store import restore
 
 
+class ProbeContractTests(unittest.TestCase):
+    def test_bootstrap_and_legacy_routes(self):
+        from proxy_smoke import mailbox_route
+        route = base64.urlsafe_b64encode(bytes(range(16))).decode().rstrip("=")
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "route"
+            for data in (route, json.dumps({"version": 1, "route": route, "bytes": 8})):
+                target.write_text(data, encoding="ascii")
+                self.assertEqual(mailbox_route(target), route)
+            target.write_text(json.dumps({"version": True, "route": route, "bytes": 8}))
+            with self.assertRaises(ValueError):
+                mailbox_route(target)
+
+    def test_failed_status_cannot_pass_in_optimized_python(self):
+        code = """
+import deploy_smoke as smoke
+import ssl
+smoke._context = lambda _: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+smoke._status = lambda *args: 500
+smoke.main()
+"""
+        for flags in ([], ["-O"]):
+            run = subprocess.run([sys.executable, *flags, "-c", code, "--certificate", "unused"],
+                                 cwd=DEPLOY, capture_output=True, timeout=15)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(b"rendezvous=500 ciphertext=500", run.stderr)
+            self.assertNotIn(b"204", run.stdout)
+
+
 class TlsGenerationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -224,6 +253,55 @@ class BackupRestoreTests(unittest.TestCase):
                 self.assertEqual(CiphertextStore(target).transact("GET", route), (200, b"test"))
                 with closing(sqlite3.connect(target)) as db:
                     self.assertEqual(db.execute("SELECT id FROM service_clock").fetchall(), [(1,)])
+
+    def test_restored_mailbox_expiry_preserves_live_bodies_and_limits_each_batch(self):
+        for variant in ("default", "shared_rowid", "null_rowid", "without_rowid"):
+            with self.subTest(variant=variant):
+                path = self.source.with_name(f"{variant}.sqlite3")
+                CiphertextStore(path)
+                with closing(sqlite3.connect(path)) as db, db:
+                    if variant == "shared_rowid":
+                        db.execute("ALTER TABLE slots ADD COLUMN rowid INTEGER NOT NULL DEFAULT 0")
+                    elif variant == "null_rowid":
+                        db.execute("ALTER TABLE slots ADD COLUMN rowid INTEGER")
+                    elif variant == "without_rowid":
+                        schema = db.execute("SELECT sql FROM sqlite_master WHERE name='slots'").fetchone()[0]
+                        db.execute("DROP TABLE slots")
+                        db.execute(schema + " WITHOUT ROWID")
+                snapshot = path.with_suffix(".backup")
+                backup(path, snapshot)
+                for trigger, limit in (("fixed", 256), ("batch", 256), ("sweep", 32)):
+                    with self.subTest(trigger=trigger):
+                        target = path.with_suffix(f".{trigger}")
+                        restore(snapshot, target)
+                        self._check_expiry_batch(CiphertextStore(target), trigger, limit)
+
+    def _check_expiry_batch(self, store, trigger, limit):
+        # All routes are issued after restore, which deliberately retires old capabilities.
+        with patch("store.time.time", return_value=int(time.time()) + 60) as clock:
+            expired = store.provision_batch([4] * (limit + 1), 1)
+            with closing(sqlite3.connect(store.path)) as db, db:
+                db.execute("UPDATE slots SET state=1, body=zeroblob(size) WHERE state=0")
+            live = store.provision(4, 60)
+            self.assertEqual(store.transact("PUT", live, b"live"), (201, b""))
+            clock.return_value += 2
+            if trigger == "fixed":
+                store.provision_fixed("AQ" + "A" * 20, 4, 60)
+            elif trigger == "batch":
+                store.provision_batch([4, 4], 60)
+            else:
+                self.assertTrue(store.sweep_expired(budget_seconds=0))
+            self.assertEqual(store.transact("GET", live), (200, b"live"))
+            retired_count = "SELECT count(*) FROM slots WHERE state=2 AND body IS NULL"
+            with closing(sqlite3.connect(store.path)) as db:
+                self.assertEqual(db.execute(retired_count).fetchone(), (limit,))
+            self.assertFalse(store.sweep_expired())
+            with closing(sqlite3.connect(store.path)) as db:
+                self.assertEqual(db.execute(retired_count).fetchone(), (len(expired),))
+            self.assertEqual(store.transact("GET", live), (200, b"live"))
+            self.assertEqual(store.transact("PUT", expired[0], b"test"), (410, b""))
+            with self.assertRaises(ValueError):
+                store.provision_fixed(expired[0], 4, 60)
 
     def test_incompatible_columns_block_backup_and_restore(self):
         clock = "CREATE TABLE service_clock (id INTEGER PRIMARY KEY, floor INTEGER NOT NULL, "

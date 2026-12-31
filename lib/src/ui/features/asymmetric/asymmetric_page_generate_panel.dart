@@ -88,7 +88,13 @@ mixin AsymmetricPageGeneratePanel<TConfig extends AsymmetricPageConfig>
       ],
       onChanged: asymmetricBusy
           ? (_) {}
-          : (value) => setState(() => asymmetricAlgorithm = value),
+          : (value) => setState(() {
+              asymmetricAlgorithm = value;
+              if (value == ToolboxCryptoAsymmetricAlgorithm.ec &&
+                  asymmetricCurve == ToolboxCryptoEcCurve.sm2p256v1) {
+                asymmetricCurve = ToolboxCryptoEcCurve.p256;
+              }
+            }),
     );
   }
 }

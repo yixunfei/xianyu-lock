@@ -13,6 +13,37 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('public-space streaming download writer', () {
+    test(
+      'total deadline also bounds waiting for the end of the stream',
+      () async {
+        final fixture = await _OutputFixture.create();
+        addTearDown(fixture.dispose);
+        final controller = StreamController<List<int>>()..add([1, 2, 3]);
+        final writer = ToolboxPublicSpaceDownloadStreamWriter(
+          stream: controller.stream,
+          output: fixture.file,
+          maximumBytes: 8,
+          expectedLength: null,
+          expectedSha256: null,
+          deadline: DateTime.now().add(const Duration(milliseconds: 250)),
+          cancellationToken: ToolboxPublicShareCancellationToken(),
+          onProgress: null,
+        );
+        await expectLater(
+          writer.write(),
+          throwsA(
+            isA<ToolboxPublicSpaceDownloadException>().having(
+              (e) => e.kind,
+              'kind',
+              ToolboxPublicSpaceDownloadFailureKind.transport,
+            ),
+          ),
+        );
+        expect(controller.hasListener, isFalse);
+        await controller.close();
+      },
+    );
+
     _registerLargeStreamTest();
     _registerStreamLimitTests();
     _registerDeclaredLengthTests();

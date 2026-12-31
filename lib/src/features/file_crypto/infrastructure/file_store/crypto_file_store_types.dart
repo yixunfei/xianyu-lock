@@ -6,27 +6,6 @@ import '../../../../services/toolbox_crypto_service.dart';
 import 'crypto_file_store_utilities.dart';
 
 @internal
-class CryptoWriterReplacementFingerprint {
-  const CryptoWriterReplacementFingerprint({
-    required this.length,
-    required this.sha256,
-  });
-
-  final int length;
-  final String sha256;
-}
-
-@internal
-class CryptoWriterReplacementState {
-  CryptoWriterReplacementState({required this.target});
-
-  final File target;
-  File? staged;
-  File? displaced;
-  bool committed = false;
-}
-
-@internal
 typedef CryptoFileStreamOperation =
     Future<ToolboxCryptoFileStreamResult> Function(
       Stream<List<int>> source,

@@ -7,6 +7,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
+import 'package:cipher_vault_toolbox/src/features/secure_communication/application/communication_operation_result.dart';
+import 'package:cipher_vault_toolbox/src/services/secure_communication_channel_session.dart';
+import 'package:cipher_vault_toolbox/src/services/secure_input/secure_input_models.dart';
+
+import '../support/secure_input_runtime_test_support.dart';
+
 import 'package:cipher_vault_toolbox/src/features/secure_communication/domain/communication_artifact.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cipher_vault_toolbox/src/features/secure_communication/application/communication_direct_ports.dart';
@@ -19,50 +26,691 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastru
 import 'package:cipher_vault_toolbox/src/ui/features/secure_communication/secure_communication_direct_panel.dart';
 
 void main() {
-  testWidgets('failed admission retries the same queued ciphertext once', (
-    tester,
-  ) async {
-    final artifact = SecureCommunicationArtifact(
-      kind: 'message',
-      generation: Uint8List.fromList(List.filled(16, 1)),
-      senderRole: 1,
-      slot: 1,
-      bytes: Uint8List.fromList([1, 2, 3]),
+  for (final discard in [false, true]) {
+    testWidgets(
+      'close asks before losing queued ciphertext, discard=$discard',
+      (tester) async {
+        final artifact = SecureCommunicationArtifact(
+          kind: 'message',
+          generation: Uint8List.fromList(List.filled(16, 1)),
+          senderRole: 1,
+          slot: 1,
+          bytes: Uint8List.fromList([1, 2, 3]),
+        );
+        final endpoint = _Endpoint()..incoming = artifact.encode();
+        var checks = 0;
+        final received = <SecureCommunicationArtifact>[];
+        await tester.pumpWidget(
+          _page(
+            (_) async => endpoint,
+            [],
+            prepareReceive: (_) async {
+              if (++checks == 1) throw StateError('not ready');
+            },
+            onReceive: (value, dispatch) async {
+              dispatch();
+              received.add(value);
+            },
+          ),
+        );
+        await _open(tester);
+        Future<void> tap(String label) async {
+          await tester.ensureVisible(find.text(label));
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+
+        await tap('Receive queued ciphertext');
+        await tap('Close endpoint');
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(endpoint.closed, isFalse);
+        await tap(discard ? 'Discard permanently' : 'Keep');
+        if (discard) {
+          expect(endpoint.closed, isTrue);
+          expect(received, isEmpty);
+          expect(find.text('Retry reception'), findsNothing);
+          await tester.pumpWidget(const SizedBox());
+          return;
+        }
+        expect(endpoint.closed, isFalse);
+        await tap('Retry reception');
+        expect(checks, 2);
+        expect(endpoint.takes, 1);
+        expect(received.single.encode(), artifact.encode());
+        await tester.pumpWidget(const SizedBox());
+      },
     );
-    final endpoint = _Endpoint()..incoming = artifact.encode();
-    var checks = 0;
-    final received = <SecureCommunicationArtifact>[];
-    await tester.pumpWidget(
-      _page(
-        (_) async => endpoint,
-        [],
-        prepareReceive: (_) async {
-          if (++checks == 1) throw StateError('not ready');
-        },
-        onReceive: (value, dispatch) async {
-          dispatch();
-          received.add(value);
-        },
-      ),
-    );
-    await _open(tester);
-    for (final label in ['Receive queued ciphertext', 'Retry reception']) {
-      await tester.ensureVisible(find.text(label));
-      await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
-    }
-    expect(checks, 2);
-    expect(endpoint.takes, 1);
-    expect(received.single.encode(), artifact.encode());
-    await tester.pumpWidget(const SizedBox());
-  });
+  }
+  _registerDirectExpiryAndReopenTests();
   _dispatchFailureTest();
+  _takeHandoffTests();
+  _openingAdmissionTests();
+  _focusReopenTests();
+  _verificationExpiryTests();
+  _copyControlsTest();
+  _singleAdapterTest();
   _drainAndCloseTests();
   _candidateConfigurationTests();
   _endpointOwnershipTests();
   _rendezvousTests();
   _relaySelectionTests();
   _relayOwnershipTests();
+}
+
+void _takeHandoffTests() {
+  final artifact = SecureCommunicationArtifact(
+    kind: 'message',
+    generation: Uint8List.fromList(List.filled(16, 1)),
+    senderRole: 1,
+    slot: 1,
+    bytes: Uint8List.fromList([1, 2, 3]),
+  );
+  _registerCloseAfterHandoff(artifact);
+  _pendingVerificationTests(artifact);
+  _dispatchHandoffTest(artifact);
+
+  Future<void> beginTake(WidgetTester tester, _Endpoint endpoint) async {
+    await _open(tester);
+    final receive = find.text('Receive queued ciphertext');
+    final close = find.widgetWithText(OutlinedButton, 'Close endpoint');
+    await tester.ensureVisible(receive);
+    final closeBeforeRebuild = tester.widget<OutlinedButton>(close).onPressed!;
+    await tester.tap(receive);
+    expect(endpoint.takes, 1);
+    expect(endpoint.incoming, isNull);
+    closeBeforeRebuild();
+    await tester.pump();
+    expect(endpoint.closed, isFalse);
+    expect(tester.widget<OutlinedButton>(close).onPressed, isNull);
+    expect(find.byType(AlertDialog), findsNothing);
+  }
+
+  for (final hasItem in [false, true]) {
+    testWidgets('manual close waits for take, queued=$hasItem', (tester) async {
+      final barrier = Completer<void>();
+      final endpoint = _Endpoint()
+        ..takeBarrier = barrier
+        ..incoming = hasItem ? artifact.encode() : null;
+      final received = <SecureCommunicationArtifact>[];
+      await tester.pumpWidget(
+        _page(
+          (_) async => endpoint,
+          [],
+          onReceive: (value, dispatch) async {
+            dispatch();
+            received.add(value);
+          },
+        ),
+      );
+      await beginTake(tester, endpoint);
+      barrier.complete();
+      await tester.pumpAndSettle();
+      expect(endpoint.closed, isFalse);
+      expect(received, hasLength(hasItem ? 1 : 0));
+      if (hasItem) expect(received.single.encode(), artifact.encode());
+      await tester.ensureVisible(find.text('Close endpoint'));
+      await tester.tap(find.text('Close endpoint'));
+      await tester.pumpAndSettle();
+      expect(endpoint.closed, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  for (final loseFocus in [false, true]) {
+    testWidgets('revocation closes during take, loss of focus=$loseFocus', (
+      tester,
+    ) async {
+      final barrier = Completer<void>();
+      final endpoint = _Endpoint()
+        ..takeBarrier = barrier
+        ..incoming = artifact.encode();
+      var prepared = 0;
+      Widget page() => _page(
+        (_) async => endpoint,
+        [],
+        prepareReceive: (_) async {
+          prepared++;
+        },
+      );
+      await tester.pumpWidget(page());
+      await beginTake(tester, endpoint);
+      if (loseFocus) {
+        _sendLifecycle(tester, AppLifecycleState.inactive);
+        await tester.pump();
+        _sendLifecycle(tester, AppLifecycleState.resumed);
+      } else {
+        // A new admission replaces the session before the old take completes.
+        await tester.pumpWidget(page());
+      }
+      expect(endpoint.closed, isTrue);
+      barrier.complete();
+      await tester.pumpAndSettle();
+      expect(prepared, 0);
+      expect(find.text('Retry reception'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+}
+
+void _registerCloseAfterHandoff(SecureCommunicationArtifact artifact) {
+  for (final revoked in [false, true]) {
+    testWidgets(
+      'discard confirmation expires with the pending item, revoked=$revoked',
+      (tester) async {
+        final admission = Completer<void>();
+        final endpoint = _Endpoint()..incoming = artifact.encode();
+        final bindings = <SecureTransportAdapter?>[];
+        var received = 0;
+        Widget page() => _page(
+          (_) async => endpoint,
+          bindings,
+          prepareReceive: (_) => admission.future,
+          onReceive: (_, dispatch) async {
+            dispatch();
+            received++;
+          },
+        );
+
+        await tester.pumpWidget(page());
+        await _open(tester);
+        for (final label in ['Receive queued ciphertext', 'Close endpoint']) {
+          await tester.ensureVisible(find.text(label));
+          await tester.tap(find.text(label));
+          await tester.pump();
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(endpoint.closed, isFalse);
+        if (revoked) {
+          await tester.pumpWidget(page());
+          expect(endpoint.closed, isTrue);
+        }
+        admission.complete();
+        await tester.pumpAndSettle();
+        expect(received, revoked ? 0 : 1);
+        final changes = bindings.length;
+        await tester.tap(find.text('Discard permanently'));
+        await tester.pumpAndSettle();
+        expect(bindings, hasLength(changes));
+        expect(endpoint.closed, revoked);
+        expect(endpoint.takes, 1);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+}
+
+Future<void> _tapAction(
+  WidgetTester tester,
+  String label, {
+  bool settle = true,
+}) async {
+  final action = find.text(label);
+  await tester.ensureVisible(action);
+  await tester.tap(action);
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
+}
+
+void _pendingVerificationTests(SecureCommunicationArtifact artifact) {
+  testWidgets(
+    'empty offer preserves the endpoint and a pending item blocks verification',
+    (tester) async {
+      final endpoint = _Endpoint()
+        ..incoming = artifact.encode()
+        ..failVerify = true;
+      var attempts = 0;
+      var deliveries = 0;
+      await tester.pumpWidget(
+        _page(
+          (_) async => endpoint,
+          [],
+          rendezvousPort: _RendezvousPort(),
+          prepareReceive: (_) async {
+            if (++attempts == 1) throw StateError('not ready');
+          },
+          onReceive: (value, dispatch) async {
+            dispatch();
+            deliveries++;
+            expect(value.encode(), artifact.encode());
+          },
+        ),
+      );
+      await _open(tester);
+      const verify = 'Verify peer and test reachability';
+      await _tapAction(tester, verify);
+      expect(endpoint.closed, isFalse);
+      expect(endpoint.verifications, 0);
+      await _tapAction(tester, 'Create rendezvous room');
+      final peer = find.widgetWithText(
+        TextField,
+        'Paste this session peer’s offer',
+      );
+      await tester.ensureVisible(peer);
+      await tester.enterText(peer, 'unverified');
+      final previous = tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, verify))
+          .onPressed!;
+      await _tapAction(tester, 'Receive queued ciphertext');
+      expect(find.text('Retry reception'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, verify))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Wait and verify peer offer'),
+            )
+            .onPressed,
+        isNull,
+      );
+      previous();
+      await tester.pumpAndSettle();
+      expect(endpoint.closed, isFalse);
+      expect(endpoint.verifications, 0);
+      await _tapAction(tester, 'Retry reception');
+      expect(deliveries, 1);
+      expect(endpoint.takes, 1);
+      expect(find.text('Retry reception'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+void _dispatchHandoffTest(SecureCommunicationArtifact artifact) {
+  testWidgets(
+    'manual close waits for dispatch and preserves a not-committed item',
+    (tester) async {
+      final done = Completer<void>();
+      final endpoint = _Endpoint()..incoming = artifact.encode();
+      var dispatches = 0;
+      await tester.pumpWidget(
+        _page(
+          (_) async => endpoint,
+          [],
+          onReceive: (value, dispatch) async {
+            dispatch();
+            if (++dispatches == 1) {
+              await done.future;
+              throw const SecureCommunicationDurableJobFailure(
+                operation:
+                    SecureCommunicationDurableJobOperation.applicationReceive,
+                status: SecureCommunicationDurableJobStatus.failed,
+                errorCode: 1,
+                commitOutcome: SecureCommunicationCommitOutcome.notCommitted,
+              );
+            }
+            expect(value.encode(), artifact.encode());
+          },
+        ),
+      );
+      await _open(tester);
+      final close = find.widgetWithText(OutlinedButton, 'Close endpoint');
+      final before = tester.widget<OutlinedButton>(close).onPressed!;
+      await _tapAction(tester, 'Receive queued ciphertext', settle: false);
+      expect(dispatches, 1);
+      expect(tester.widget<OutlinedButton>(close).onPressed, isNull);
+      before();
+      await tester.pump();
+      expect(endpoint.closed, isFalse);
+      done.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Retry reception'), findsOneWidget);
+      await _tapAction(tester, 'Close endpoint');
+      await _tapAction(tester, 'Keep');
+      await _tapAction(tester, 'Retry reception');
+      expect(endpoint.takes, 1);
+      expect(dispatches, 2);
+      expect(find.text('Retry reception'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+void _openingAdmissionTests() {
+  for (final phase in ['immediate', 'after rebuild', 'revoked']) {
+    testWidgets(
+      'opening follows session admission instead of button state: $phase',
+      (tester) async {
+        final gate = Completer<void>();
+        final admission = _Admission();
+        var busy = false;
+        var current = true;
+        var success = false;
+        var opens = 0;
+        Object? failure;
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, update) => _page(
+              (_) async {
+                opens++;
+                return _Endpoint();
+              },
+              [],
+              enabled: !busy,
+              admission: admission,
+              isCurrent: () => current,
+              run: (action) async {
+                update(() => busy = true);
+                if (phase != 'immediate') await gate.future;
+                try {
+                  await action();
+                  success = true;
+                } on Object catch (error) {
+                  failure = error;
+                } finally {
+                  update(() => busy = false);
+                }
+              },
+            ),
+          ),
+        );
+        await _open(tester);
+        if (phase != 'immediate') {
+          expect(
+            tester
+                .widget<SecureCommunicationDirectPanel>(
+                  find.byType(SecureCommunicationDirectPanel),
+                )
+                .enabled,
+            isFalse,
+          );
+          current = phase != 'revoked';
+          gate.complete();
+        }
+        await tester.pumpAndSettle();
+        expect(success, current);
+        expect(
+          failure,
+          current ? isNull : equals(CommunicationOperationIssue.cancelled),
+        );
+        expect(opens, current ? 1 : 0);
+        expect(
+          find.text('Receive queued ciphertext'),
+          current ? findsOneWidget : findsNothing,
+        );
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+}
+
+// Match the durable panel: it observes lifecycle changes before its child.
+class _LifecycleHost with WidgetsBindingObserver {
+  _LifecycleHost(this.controlled);
+  final bool controlled;
+  bool active = true;
+  late final channel = SecureCommunicationChannelSession(
+    isCurrent: () => active,
+    revalidate: () async {},
+    receive: (_) async {},
+  );
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    active = state == AppLifecycleState.resumed;
+    if (!active && !controlled) unawaited(channel.suspend());
+  }
+}
+
+void _focusReopenTests() {
+  for (final controlled in [false, true]) {
+    for (final bound in [false, true]) {
+      testWidgets(
+        'focus restores direct controls, controlled=$controlled bound=$bound',
+        (tester) async {
+          final host = _LifecycleHost(controlled);
+          tester.binding.addObserver(host);
+          addTearDown(() {
+            tester.binding.removeObserver(host);
+            host.channel.dispose();
+          });
+          final admission = _Admission();
+          final endpoints = <_Endpoint>[];
+          Widget page() => _page(
+            (_) async {
+              final next = _Endpoint();
+              endpoints.add(next);
+              return next;
+            },
+            [],
+            admission: admission,
+            enabled: host.active,
+            isCurrent: () => host.active,
+            onConfigured: host.channel.bindDirectTransport,
+          );
+          await tester.pumpWidget(page());
+          if (bound) {
+            await _open(tester);
+            await _verify(tester);
+            await tester.pumpAndSettle();
+            expect(host.channel.direct, isNotNull);
+          }
+          _sendLifecycle(tester, AppLifecycleState.inactive);
+          if (bound) expect(endpoints.single.closed, isTrue);
+          await tester.pumpWidget(page());
+          await tester.pumpAndSettle();
+          _sendLifecycle(tester, AppLifecycleState.resumed);
+          await tester.pumpWidget(page());
+          await tester.pumpAndSettle();
+          expect(host.channel.requiresReopen, isFalse);
+          expect(host.channel.direct, isNull);
+          if (bound) {
+            await _tapAction(tester, 'Open for 2 minutes');
+          } else {
+            await _open(tester);
+          }
+          await tester.pumpAndSettle();
+          expect(endpoints, hasLength(bound ? 2 : 1));
+          expect(endpoints.last.closed, isFalse);
+          await _verify(tester);
+          await tester.pumpAndSettle();
+          expect((await host.channel.direct!.capability()).usable, isTrue);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+  }
+}
+
+void _verificationExpiryTests() {
+  for (final stage in ['verify', 'probe', 'bind', 'native expiry', 'close']) {
+    testWidgets('finish direct verification at the endpoint boundary: $stage', (
+      tester,
+    ) async {
+      final pending = Completer<void>();
+      final endpoint = _Endpoint();
+      final installed = <SecureTransportAdapter>[];
+      if (stage == 'verify' || stage == 'close') {
+        endpoint.verifyBarrier = pending;
+      }
+      if (stage == 'probe') endpoint.probeBarrier = pending;
+      if (stage == 'native expiry') endpoint.remaining = Duration.zero;
+      await tester.pumpWidget(
+        _page(
+          (_) async => endpoint,
+          [],
+          onConfigured: (value) async {
+            if (value != null) {
+              installed.add(value);
+              if (stage == 'bind') await pending.future;
+            }
+          },
+        ),
+      );
+      await _open(tester);
+      await tester.pump(const Duration(seconds: 119));
+      await _verify(tester);
+      if (stage == 'close') {
+        await _tapAction(tester, 'Close endpoint', settle: false);
+      } else if (stage != 'native expiry') {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(installed, hasLength(stage == 'bind' ? 1 : 0));
+      expect(find.textContaining('QUIC is reachable'), findsNothing);
+      if (stage == 'close') {
+        expect(endpoint.closed, isTrue);
+        expect(find.text('Receive queued ciphertext'), findsNothing);
+      } else {
+        expect(endpoint.closed, isFalse);
+        expect(
+          find.textContaining('New connections are closed'),
+          findsOneWidget,
+        );
+        if (stage == 'verify') expect(endpoint.probes, 0);
+        await _tapAction(tester, 'Receive queued ciphertext');
+        expect(endpoint.takes, 1);
+        expect(find.text('No ciphertext is queued.'), findsOneWidget);
+        await _tapAction(tester, 'Close endpoint');
+      }
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Open for 2 minutes'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+}
+
+void _singleAdapterTest() {
+  testWidgets('room verification cannot replace a manually installed adapter', (
+    tester,
+  ) async {
+    final endpoint = _Endpoint();
+    final channels = SecureCommunicationChannelSession(
+      isCurrent: () => true,
+      revalidate: () async {},
+      receive: (_) async {},
+    );
+    addTearDown(channels.dispose);
+    await tester.pumpWidget(
+      _page(
+        (_) async => endpoint,
+        [],
+        rendezvousPort: _RendezvousPort(),
+        onConfigured: channels.bindDirectTransport,
+      ),
+    );
+    await _open(tester);
+    await _tapAction(tester, 'Create rendezvous room');
+    await _tapAction(tester, 'Publish local offer');
+    final wait = find.widgetWithText(
+      OutlinedButton,
+      'Wait and verify peer offer',
+    );
+    final stale = tester.widget<OutlinedButton>(wait).onPressed!;
+    await _verify(tester);
+    await tester.pumpAndSettle();
+    final first = channels.direct;
+    expect(first, isNotNull);
+    expect(tester.widget<OutlinedButton>(wait).onPressed, isNull);
+    stale();
+    await tester.pumpAndSettle();
+    expect(channels.direct, same(first));
+    expect(endpoint.verifications, 1);
+    expect(endpoint.closed, isFalse);
+    expect((await channels.direct!.capability()).usable, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+
+void _copyControlsTest() {
+  testWidgets(
+    'offer and room text are view-only and copy requires a live grant',
+    (tester) async {
+      installSecureInputModeForTesting(SecureInputMode.platformNative);
+      addTearDown(resetSecureInputRuntimeForTesting);
+      var writes = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') writes++;
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final port = _RendezvousPort();
+      await tester.pumpWidget(
+        _page((_) async => _Endpoint(), [], rendezvousPort: port),
+      );
+      await _open(tester);
+      Future<void> viewOnly(String text) async {
+        // The address field was focused by enterText. Its own Ctrl+C would
+        // exercise a different control than the displayed offer.
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final value = find.text(text);
+        expect(tester.widget<Text>(value).data, text);
+        expect(SelectionContainer.maybeOf(tester.element(value)), isNull);
+        await tester.ensureVisible(value);
+        await tester.longPress(value);
+        await tester.pumpAndSettle();
+        expect(find.text('Copy'), findsNothing);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(writes, 0);
+      }
+
+      final dialog = find.byKey(const ValueKey('crypto_clipboard_risk_dialog'));
+      Future<void> checkConsent(String label) async {
+        await _tapAction(tester, label);
+        expect(dialog, findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('crypto_clipboard_risk_cancel')),
+        );
+        await tester.pumpAndSettle();
+        expect(writes, 0);
+      }
+
+      await _tapAction(tester, 'Local short-lived offer');
+      await viewOnly('signed-local');
+      await checkConsent('Copy offer');
+      await tester.pump(const Duration(seconds: 31));
+      await _tapAction(tester, 'Create rendezvous room');
+      final credentials = CommunicationRendezvousPeerCredentials.fromRoom(
+        port.room!,
+      ).encode();
+      await viewOnly(credentials);
+      const label = 'Copy peer credentials';
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.bySubtype<TextButton>(),
+      );
+      final stale = tester.widget<TextButton>(button).onPressed!;
+      await checkConsent(label);
+      await tester.pump(const Duration(seconds: 91));
+      expect(find.text('signed-local'), findsNothing);
+      expect(tester.widget<TextButton>(button).onPressed, isNull);
+      await viewOnly(credentials);
+      stale();
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      await tester.pump(const Duration(seconds: 35));
+      expect(find.text(credentials), findsNothing);
+      expect(button, findsNothing);
+      stale();
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(writes, 0);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
 
 void _drainAndCloseTests() {
@@ -491,6 +1139,8 @@ eE5yD96f0U1VOXjZ7w==
 Widget _page(
   CommunicationDirectFactory factory,
   List<SecureTransportAdapter?> installed, {
+  bool enabled = true,
+  _Admission? admission,
   CommunicationRendezvousPort? rendezvousPort,
   VoidCallback? onSelectRelay,
   bool Function()? isCurrent,
@@ -502,9 +1152,9 @@ Widget _page(
   home: Scaffold(
     body: SingleChildScrollView(
       child: SecureCommunicationDirectPanel(
-        enabled: true,
+        enabled: enabled,
         isCurrent: isCurrent ?? () => true,
-        admission: _Admission(),
+        admission: admission ?? _Admission(),
         generation: Uint8List.fromList(List.filled(16, 1)),
         run: run ?? (action) => action(),
         onConfigured:
@@ -630,7 +1280,11 @@ final class _RendezvousPort implements CommunicationRendezvousPort {
 class _Endpoint implements CommunicationDirectEndpoint {
   bool closed = false;
   Completer<void>? sendBarrier;
+  Completer<void>? verifyBarrier;
   Completer<void>? probeBarrier;
+  Duration remaining = const Duration(seconds: 120);
+  int verifications = 0;
+  int probes = 0;
   bool failProbe = false;
   bool failVerify = false;
   Object? probeError;
@@ -641,18 +1295,21 @@ class _Endpoint implements CommunicationDirectEndpoint {
   Future<Uint8List> rendezvousBinding() async =>
       Uint8List.fromList(List<int>.generate(32, (index) => index + 1));
   @override
-  Future<CommunicationDirectStatus> status() async =>
-      const CommunicationDirectStatus(
-        queued: 0,
-        remaining: Duration(seconds: 120),
-      );
+  Future<CommunicationDirectStatus> status() async {
+    if (closed) throw StateError('Endpoint closed.');
+    return CommunicationDirectStatus(queued: 0, remaining: remaining);
+  }
+
   @override
   Future<void> verifyPeer(String peerCode) async {
+    verifications++;
+    if (verifyBarrier != null) await verifyBarrier!.future;
     if (failVerify) throw StateError('Invalid signature.');
   }
 
   @override
   Future<void> probePeer(String peerCode) async {
+    probes++;
     await probeBarrier?.future;
     if (probeError != null) throw probeError!;
     if (failProbe) throw StateError('Not reachable.');
@@ -677,12 +1334,15 @@ class _Endpoint implements CommunicationDirectEndpoint {
     required String operationId,
   }) async {}
   int takes = 0;
+  Completer<void>? takeBarrier;
   Uint8List? incoming;
   @override
   Future<Uint8List?> take() async {
+    if (closed) throw StateError('Endpoint closed.');
     takes++;
     final bytes = incoming;
     incoming = null;
+    if (takeBarrier != null) await takeBarrier!.future;
     return bytes;
   }
 
@@ -737,6 +1397,76 @@ void _dispatchFailureTest() {
       }
       expect(attempts, 3);
       expect(endpoint.takes, 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+void _registerDirectExpiryAndReopenTests() {
+  testWidgets('second close supersedes a reopen awaiting earlier cleanup', (
+    tester,
+  ) async {
+    final barrier = Completer<void>();
+    var calls = 0;
+    var closed = 0;
+    await tester.pumpWidget(
+      _page(
+        (_) async {
+          calls++;
+          return _Endpoint();
+        },
+        [],
+        onConfigured: (value) async {
+          if (value == null && ++closed == 1) await barrier.future;
+        },
+      ),
+    );
+    await _open(tester);
+    for (final label in [
+      'Close endpoint',
+      'Open for 2 minutes',
+      'Close endpoint',
+    ]) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+    barrier.complete();
+    await tester.pumpAndSettle();
+    expect(closed, 2);
+    expect(calls, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'room expiry removes credentials even after endpoint countdown stops',
+    (tester) async {
+      final port = _RendezvousPort();
+      await tester.pumpWidget(
+        _page((_) async => _Endpoint(), [], rendezvousPort: port),
+      );
+      await _open(tester);
+      await tester.pump(const Duration(seconds: 31));
+      await tester.ensureVisible(find.text('Create rendezvous room'));
+      await tester.tap(find.text('Create rendezvous room'));
+      await tester.pumpAndSettle();
+      final credentials = CommunicationRendezvousPeerCredentials.fromRoom(
+        port.room!,
+      ).encode();
+      expect(find.text(credentials), findsOneWidget);
+      await tester.pump(const Duration(seconds: 91));
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(
+                FilledButton,
+                'Verify peer and test reachability',
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.pump(const Duration(seconds: 35));
+      expect(find.text(credentials), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

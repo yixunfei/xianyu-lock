@@ -14,73 +14,59 @@ final class ImageUpscaleCanvasRenderer {
     if (source.width == targetWidth && source.height == targetHeight) {
       return source;
     }
-    if (request.canvasMode == ToolboxImageUpscaleCanvasMode.transparent) {
-      return img.copyExpandCanvas(
-        source,
-        newWidth: targetWidth,
-        newHeight: targetHeight,
-      );
-    }
-    if (request.canvasMode == ToolboxImageUpscaleCanvasMode.solid) {
-      return img.copyExpandCanvas(
-        source,
-        newWidth: targetWidth,
-        newHeight: targetHeight,
-        backgroundColor: _rgbColor(request.canvasRgb),
-      );
-    }
-
+    final mode = request.canvasMode;
+    final solid = mode == ToolboxImageUpscaleCanvasMode.solid;
+    final transparent = mode == ToolboxImageUpscaleCanvasMode.transparent;
+    final format =
+        source.format == img.Format.uint16 &&
+            request.format == ToolboxImageUpscaleFormat.png
+        ? img.Format.uint16
+        : img.Format.uint8;
     final canvas = img.Image(
       width: targetWidth,
       height: targetHeight,
-      numChannels: source.numChannels,
+      format: format,
+      numChannels: transparent || source.hasAlpha ? 4 : 3,
     );
-    _fillBySampling(
-      canvas: canvas,
-      source: source,
-      offsetX: (targetWidth - source.width) ~/ 2,
-      offsetY: (targetHeight - source.height) ~/ 2,
-      mirror: request.canvasMode == ToolboxImageUpscaleCanvasMode.mirror,
-    );
-    return canvas;
-  }
-
-  static img.ColorRgb8 _rgbColor(int rgb) {
-    final value = rgb & 0xFFFFFF;
-    return img.ColorRgb8(
-      (value >> 16) & 0xFF,
-      (value >> 8) & 0xFF,
-      value & 0xFF,
-    );
-  }
-
-  static void _fillBySampling({
-    required img.Image canvas,
-    required img.Image source,
-    required int offsetX,
-    required int offsetY,
-    required bool mirror,
-  }) {
-    for (var y = 0; y < canvas.height; y += 1) {
-      for (var x = 0; x < canvas.width; x += 1) {
-        final inside =
-            x >= offsetX &&
-            x < offsetX + source.width &&
-            y >= offsetY &&
-            y < offsetY + source.height;
-        if (inside) {
-          canvas.setPixel(x, y, source.getPixel(x - offsetX, y - offsetY));
+    final max = canvas.maxChannelValue.toInt();
+    final offsetX = (targetWidth - source.width) ~/ 2;
+    final offsetY = (targetHeight - source.height) ~/ 2;
+    final sample = mode == ToolboxImageUpscaleCanvasMode.mirror
+        ? _mirrorSample
+        : _clampSample;
+    int component(int shift) =>
+        ((request.canvasRgb >> shift) & 255) * max ~/ 255;
+    final red = component(16);
+    final green = component(8);
+    final blue = component(0);
+    for (var y = 0; y < canvas.height; y++) {
+      final sy = y - offsetY;
+      for (var x = 0; x < canvas.width; x++) {
+        final sx = x - offsetX;
+        final outside =
+            sx < 0 || sy < 0 || sx >= source.width || sy >= source.height;
+        if (outside && transparent) continue;
+        if (outside && solid) {
+          canvas.setPixelRgba(x, y, red, green, blue, max);
           continue;
         }
-        final sampleX = mirror
-            ? _mirrorSample(x - offsetX, source.width)
-            : _clampSample(x - offsetX, source.width);
-        final sampleY = mirror
-            ? _mirrorSample(y - offsetY, source.height)
-            : _clampSample(y - offsetY, source.height);
-        canvas.setPixel(x, y, source.getPixel(sampleX, sampleY));
+        final pixel = source.getPixel(
+          outside ? sample(sx, source.width) : sx,
+          outside ? sample(sy, source.height) : sy,
+        );
+        final gray = !source.hasPalette && source.numChannels < 3;
+        final r = (pixel.rNormalized * max).round();
+        canvas.setPixelRgba(
+          x,
+          y,
+          r,
+          gray ? r : (pixel.gNormalized * max).round(),
+          gray ? r : (pixel.bNormalized * max).round(),
+          source.hasAlpha ? (pixel.aNormalized * max).round() : max,
+        );
       }
     }
+    return canvas;
   }
 
   static int _clampSample(int value, int length) {

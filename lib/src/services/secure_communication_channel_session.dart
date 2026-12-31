@@ -530,6 +530,21 @@ final class SecureCommunicationChannelSession extends ChangeNotifier {
 
 extension SecureCommunicationAdmittedChannel
     on SecureCommunicationChannelSession {
+  /// A suspended session already owns teardown. Rebinding an empty route
+  /// during that teardown would incorrectly turn normal focus loss into a
+  /// failed channel reconfiguration.
+  Future<void> bindDirectTransport(SecureTransportAdapter? adapter) async {
+    if (adapter == null) {
+      final pending = suspending;
+      if (pending != null) await pending;
+      if (disposed || requiresReopen) {
+        throw StateError('Channel session requires reopening.');
+      }
+      if (direct == null) return;
+    }
+    await bindAdmittedTransports(directAdapter: adapter, relayAdapter: relay);
+  }
+
   Future<void> configureMailbox(SecureCommunicationMailboxSettings settings) =>
       _run((task) async {
         await mailboxReception.restore(task);

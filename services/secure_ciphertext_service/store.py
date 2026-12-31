@@ -9,6 +9,8 @@ import re
 import secrets
 import sqlite3
 import time
+import os
+import tempfile
 from pathlib import Path
 
 MAX_OBJECT_BYTES = 768 * 1024
@@ -33,8 +35,19 @@ def connect_store(path: Path, *, pragmas: tuple[str, ...] = (
     """Transfer ownership to the caller only after configuration succeeds."""
     connection = sqlite3.connect(path, timeout=2, isolation_level=None)
     try:
+        deadline = time.monotonic() + 2
         for pragma in pragmas:
-            connection.execute(f"PRAGMA {pragma}")
+            while True:
+                try:
+                    connection.execute(f"PRAGMA {pragma}")
+                    break
+                except sqlite3.OperationalError as error:
+                    # WAL negotiation can return BUSY immediately on first open.
+                    if (pragma.lower() != "journal_mode=wal" or
+                            getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or
+                            time.monotonic() >= deadline):
+                        raise
+                    time.sleep(0.01)
         return connection
     except BaseException:
         connection.close()
@@ -62,13 +75,13 @@ class CiphertextStore:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as connection:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
                 raise ValueError("Unsupported ciphertext store schema")
             if version == 0:
-                connection.executescript("""
-                    BEGIN IMMEDIATE;
+                connection.execute("""
                     CREATE TABLE slots (
                         route BLOB PRIMARY KEY CHECK(length(route) = 32),
                         size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 786432),
@@ -77,16 +90,42 @@ class CiphertextStore:
                         body BLOB,
                         CHECK((state = 1 AND length(body) = size) OR
                               (state IN (0, 2) AND body IS NULL))
-                    );
-                    PRAGMA user_version = 1;
-                    COMMIT;
+                    )
                 """)
+                connection.execute("PRAGMA user_version = 1")
 
             install_clock(connection)
             connection.execute("CREATE INDEX IF NOT EXISTS slots_active ON slots(expires, size) WHERE state != 2")
+            connection.execute("CREATE INDEX IF NOT EXISTS slots_bodies ON slots(expires, size) "
+                               "WHERE state = 1 AND body IS NOT NULL")
 
     def _connect(self) -> sqlite3.Connection:
         return connect_store(self.path)
+
+    @staticmethod
+    def _retire_expired(connection: sqlite3.Connection, now: int, limit: int) -> int:
+        # Compatible v1 snapshots may omit the implicit rowid or shadow it with a column.
+        return connection.execute(
+            "UPDATE slots SET state = 2, body = NULL WHERE state != 2 AND expires <= ? AND route IN "
+            "(SELECT route FROM slots WHERE state != 2 AND expires <= ? ORDER BY expires LIMIT ?)",
+            (now, now, limit),
+        ).rowcount
+
+    def sweep_expired(self, *, budget_seconds: float = 0.1) -> bool:
+        """Return true if another pass is needed. Yield the write lock between batches."""
+        deadline = time.monotonic() + budget_seconds
+        batch = 32
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA busy_timeout=50")
+            while True:
+                with connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    now = effective_time(connection, int(time.time()))
+                    retired = self._retire_expired(connection, now, batch)
+                if retired < batch:
+                    return False
+                if time.monotonic() >= deadline:
+                    return True
 
     def provision(self, size: int, lifetime: int) -> str:
         return self.provision_batch([size], lifetime)[0]
@@ -108,10 +147,7 @@ class CiphertextStore:
         try:
             connection.execute("BEGIN IMMEDIATE")
             now = effective_time(connection, int(time.time()))
-            connection.execute(
-                "UPDATE slots SET state = 2, body = NULL WHERE route IN (SELECT route FROM slots WHERE state != 2 AND expires <= ? ORDER BY expires LIMIT 256)",
-                (now,),
-            )
+            self._retire_expired(connection, now, 256)
             count, reserved = connection.execute(
                 "SELECT count(*), coalesce(sum(size), 0) FROM slots WHERE state != 2 AND expires > ?", (now,)
             ).fetchone()
@@ -143,7 +179,7 @@ class CiphertextStore:
             # Expiry releases byte reservations even when nobody GETs a route.
             # Tombstones remain; a retired capability can never become writable.
             now = effective_time(connection, int(time.time()))
-            connection.execute("UPDATE slots SET state = 2, body = NULL WHERE route IN (SELECT route FROM slots WHERE state != 2 AND expires <= ? ORDER BY expires LIMIT 256)", (now,))
+            self._retire_expired(connection, now, 256)
             count, reserved = connection.execute(
                 "SELECT count(*), coalesce(sum(size), 0) FROM slots WHERE state != 2 AND expires > ?", (now,)
             ).fetchone()
@@ -157,6 +193,14 @@ class CiphertextStore:
         finally:
             connection.close()
         return routes
+
+    def release_unpublished(self, routes: list[str]) -> None:
+        # Only used for a newly committed allocation whose private descriptor
+        # could not be published. Never revive a used or retired capability.
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.executemany("DELETE FROM slots WHERE route = ? AND state = 0",
+                                   [(route_digest(route),) for route in routes])
 
     def transact(self, method: str, route: str, body: bytes = b"") -> tuple[int, bytes]:
         digest = route_digest(route)
@@ -185,3 +229,28 @@ class CiphertextStore:
                 return 400, b""
             connection.execute("UPDATE slots SET state = 1, body = ? WHERE route = ?", (body, digest))
             return 201, b""
+
+
+def write_private(path: Path, contents: str) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="ascii") as stream:
+        stream.write(contents)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def publish_allocation(store: CiphertextStore, routes: list[str], target: Path,
+                       render, *, replace_bootstrap=False) -> None:
+    published = False
+    try:
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".provision-") as directory:
+            staged = Path(directory) / "descriptor"
+            write_private(staged, render())
+            if replace_bootstrap:
+                os.replace(staged, target)
+            else:
+                os.link(staged, target)
+            published = True
+    finally:
+        if not published:
+            store.release_unpublished(routes)

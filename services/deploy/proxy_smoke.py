@@ -11,6 +11,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+from contextlib import closing
 import json
 import secrets
 import ssl
@@ -38,16 +39,16 @@ class Probe:
         )
         try:
             connection.request(method, path, body=body, headers=headers or {})
-            response = connection.getresponse()
-            if response.status != expected:
-                raise RuntimeError(f"Unexpected probe status: {response.status}, expected {expected}")
-            length = int(response.getheader("Content-Length", "-1"))
-            if not 0 <= length <= 1024 * 1024:
-                raise RuntimeError("Unbounded probe response")
-            data = response.read(1024 * 1024 + 1)
-            if len(data) != (0 if method == "HEAD" else length):
-                raise RuntimeError("Incomplete probe response")
-            return data, {name.lower(): value for name, value in response.getheaders()}
+            with closing(connection.getresponse()) as response:
+                if response.status != expected:
+                    raise RuntimeError(f"Unexpected probe status: {response.status}, expected {expected}")
+                length = int(response.getheader("Content-Length", "-1"))
+                if not 0 <= length <= 1024 * 1024:
+                    raise RuntimeError("Unbounded probe response")
+                data = response.read(1024 * 1024 + 1)
+                if len(data) != (0 if method == "HEAD" else length):
+                    raise RuntimeError("Incomplete probe response")
+                return data, {name.lower(): value for name, value in response.getheaders()}
         finally:
             connection.close()
 
@@ -159,6 +160,22 @@ def solve_work(work: dict, *, deadline: float) -> dict:
     raise RuntimeError("Anonymous allocation work exhausted")
 
 
+def mailbox_route(path: Path) -> str:
+    with path.open(encoding="ascii") as stream:
+        value = stream.read(1025)
+    if len(value) > 1024:
+        raise ValueError("Mailbox descriptor too large")
+    value = value.strip()
+    if value.startswith("{"):
+        metadata = json.loads(value)
+        if (set(metadata) != {"version", "bytes", "route"} or
+                type(metadata["version"]) is not int or metadata["version"] != 1 or
+                type(metadata["bytes"]) is not int or metadata["bytes"] != len(FIXTURE_BODY)):
+            raise ValueError("Invalid mailbox descriptor")
+        value = metadata["route"]
+    return canonical(value, 16)
+
+
 def canonical(value: str, size: int) -> str:
     if not isinstance(value, str) or len(value) > 128:
         raise ValueError("Invalid probe credential")
@@ -200,7 +217,7 @@ def main():
     probe.rendezvous()
     probe.online_card()
     if args.mailbox_route_file:
-        probe.mailbox(args.mailbox_route_file.read_text(encoding="ascii").strip())
+        probe.mailbox(mailbox_route(args.mailbox_route_file))
     if args.relay_send_grant:
         probe.relay(private_json(args.relay_send_grant), private_json(args.relay_receive_grant))
     print(json.dumps({"tls": "TLS1.3", "scope": "transport_fixtures_only", "checks": probe.checks}))

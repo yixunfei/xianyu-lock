@@ -83,7 +83,7 @@ mixin SteganographyPagePresentationInputs<
                         !hasSource ||
                         steganographyIsWriteBlocked ||
                         (steganographyMode == SteganographyMode.reveal &&
-                            steganographyIsDecodeLocked)
+                            lockRemaining != null)
                     ? null
                     : (steganographyMode == SteganographyMode.embed
                           ? steganographyEmbed
@@ -236,6 +236,7 @@ mixin SteganographyPagePresentationInputs<
             'cipher_vault.ui.no_cover_file_selected_yet.144f37e90cec',
           );
     final encrypting = steganographyFileMode == SteganographyFileMode.encrypt;
+    final lockRemaining = encrypting ? null : steganographyDecodeLockRemaining;
     return SteganographyFileInputPanel(
       mode: steganographyFileMode,
       mediaKind: steganographyMediaKind,
@@ -256,11 +257,8 @@ mixin SteganographyPagePresentationInputs<
             ),
       expectedFingerprintName: steganographyExpectedFingerprintName,
       recommendsHighSecurityKeyFile: steganographyRecommendsHighSecurityKeyFile,
-      decodeLockText: !encrypting && steganographyDecodeLockRemaining != null
-          ? steganographyDecodeLockText(
-              context,
-              steganographyDecodeLockRemaining!,
-            )
+      decodeLockText: lockRemaining != null
+          ? steganographyDecodeLockText(context, lockRemaining)
           : null,
       canRun:
           !steganographyBusy &&
@@ -268,7 +266,7 @@ mixin SteganographyPagePresentationInputs<
           !steganographyIsWriteBlocked &&
           (encrypting
               ? hasFile && (!steganographyDualLayerEnabled || hasCoverFile)
-              : !steganographyIsDecodeLocked),
+              : lockRemaining == null),
       canSave:
           !steganographyBusy &&
           (steganographyFileOutputBytes != null ||

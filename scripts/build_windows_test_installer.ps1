@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'test_build_provenance.ps1')
 
 $root = Get-CvtProjectRoot
-$version = Get-CvtProjectVersion -ProjectRoot $root
+$version = Resolve-CvtBuildVersion -ProjectRoot $root -FlutterArgs $FlutterArgs
 if ($version -notmatch '^\d+\.\d+\.\d+\+\d+$') {
   throw 'The test installer requires a numeric major.minor.patch+build version.'
 }
@@ -46,8 +46,9 @@ foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
 }
 
 if (-not $SkipBuild) {
-  $buildArguments = @('build', 'windows', '--release', '--no-pub') + $FlutterArgs
+  $buildArguments = @('build', 'windows', '--release', '--no-pub') + @(Get-CvtVersionedFlutterArgs -Version $version -FlutterArgs $FlutterArgs)
   $evidence = Get-CvtTestBuildProvenance -ProjectRoot $root -Platform windows-x64 -Instance $TestInstance -BuildArguments $buildArguments
+  $evidence['version'] = $version
   $priorInstance = $env:CVT_TEST_INSTANCE
   $env:CVT_TEST_INSTANCE = $TestInstance
   try {
@@ -64,6 +65,7 @@ if (-not $SkipBuild) {
 }
 
 $source = Join-Path $root 'build\windows\x64\runner\Release'
+Assert-CvtWindowsVersion -Path (Join-Path $source 'cipher_vault_toolbox.exe') -Version $version
 $product = (Get-Item -LiteralPath (Join-Path $source 'cipher_vault_toolbox.exe')).VersionInfo.ProductName
 $evidencePath = Join-Path $source 'BUILD_PROVENANCE.json'
 if (-not (Test-Path -LiteralPath $evidencePath)) { throw 'Rebuild to establish source provenance before packaging.' }
@@ -98,7 +100,11 @@ if ($compileExit -ne 0) { throw "Installer packaging failed: $compileExit" }
 $installer = Join-Path $output "cipher_vault_toolbox_${version}_windows_x64_setup.exe"
 Write-CvtSha256Manifest -Artifacts @([pscustomobject]@{Path = $installer}) `
   -ManifestPath (Join-Path $output 'SHA256SUMS.txt')
-$evidence = Get-Content -LiteralPath $evidencePath -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+$document = Get-Content -LiteralPath $evidencePath -Raw -Encoding utf8 | ConvertFrom-Json
+$evidence = [ordered]@{}
+foreach ($property in $document.PSObject.Properties) {
+  $evidence[$property.Name] = $property.Value
+}
 Write-CvtTestBuildProvenance -Evidence $evidence -Artifacts @(
   [pscustomobject]@{Path = $installer},
   [pscustomobject]@{Path = (Join-Path $source 'cipher_vault_crypto_core.dll')},

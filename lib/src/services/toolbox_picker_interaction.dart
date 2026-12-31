@@ -78,12 +78,16 @@ enum ToolboxPickerSavePathOutcome {
 }
 
 final class ToolboxPickerSavePathResult {
-  const ToolboxPickerSavePathResult({required this.outcome, this.path})
-    : assert(
-        (outcome == ToolboxPickerSavePathOutcome.selected) == (path != null),
-      );
+  const ToolboxPickerSavePathResult({
+    required this.outcome,
+    this.path,
+    this.automatic = false,
+  }) : assert(
+         (outcome == ToolboxPickerSavePathOutcome.selected) == (path != null),
+       );
 
   final ToolboxPickerSavePathOutcome outcome;
+  final bool automatic;
 
   /// Full destination path kept operation-local for the transactional writer.
   /// Callers must expose only a validated basename to UI, telemetry, or logs.

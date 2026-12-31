@@ -51,6 +51,7 @@ void _snapshotTests() {
 }
 
 void _storeTests() {
+  _archiveTests();
   test(
     'native store reopens terminal receipt and original ciphertext',
     () async {
@@ -346,4 +347,86 @@ final class _Target implements SecureFileDeliveryTarget {
 
   @override
   Future<void> cancelWrite(String id) async {}
+}
+
+void _archiveTests() {
+  test('byte pressure archives only accepted sends before 64 records', () {
+    final large = Uint8List(512 * 1024);
+    final records = List.generate(18, (i) {
+      final pending = recordFixture(
+        logicalId: 'large-$i',
+        attemptId: 'a-$i',
+        slot: i,
+        payload: large,
+      );
+      if (i != 1) return pending;
+      final bound = pending.bindTransport('accepted');
+      return bound.settle(
+        SecureCommunicationSendRecordStatus.accepted,
+        receipt: recordReceipt(bound),
+      );
+    });
+    final encoded = SecureCommunicationSendCatalog.encode(records);
+    expect(
+      utf8.encode(encoded).length,
+      lessThanOrEqualTo(SecureCommunicationSendCatalog.maxBytes),
+    );
+    final restored = SecureCommunicationSendCatalog.decode(encoded);
+    expect(restored, hasLength(17));
+    expect(
+      restored.every(
+        (r) => r.status == SecureCommunicationSendRecordStatus.pending,
+      ),
+      isTrue,
+    );
+    expect(SendRecordSnapshot.historyOf(restored).single.id, 'large-1');
+    expect(
+      () => SecureCommunicationSendCatalog.encode([
+        ...restored,
+        recordFixture(slot: 999, payload: large),
+      ]),
+      throwsStateError,
+    );
+  });
+
+  test(
+    '65th send survives reopening with pending and archived identities intact',
+    () async {
+      final catalog = _Catalog();
+      final store = _store(catalog);
+      await store.write(recordFixture(slot: 1000));
+      for (var i = 0; i < 65; i++) {
+        final pending = recordFixture(
+          logicalId: 'id-$i',
+          attemptId: 'a-$i',
+          slot: i,
+        );
+        final bound = pending.bindTransport('t-$i');
+        await store.write(pending);
+        await store.write(bound);
+        await store.write(
+          bound.settle(
+            SecureCommunicationSendRecordStatus.accepted,
+            receipt: recordReceipt(bound),
+          ),
+        );
+      }
+      final reopened = _store(catalog);
+      expect(
+        (await reopened.read('logical-1'))?.status,
+        SecureCommunicationSendRecordStatus.pending,
+      );
+      expect((await reopened.read('id-64'))?.receipt?.operationId, 't-64');
+      expect((await reopened.list()).length, 64);
+      await expectLater(
+        reopened.write(
+          recordFixture(logicalId: 'fresh', attemptId: 'other', slot: 0),
+        ),
+        throwsA(isA<SecureCommunicationDuplicateSendException>()),
+      );
+      await reopened.write(
+        recordFixture(logicalId: 'fresh', attemptId: 'other', slot: 2000),
+      );
+    },
+  );
 }

@@ -70,6 +70,9 @@ mixin TextSteganographyPageLifecycle<
   }
 
   void textSteganographyHandleControllerChanged() {
+    if (!textSteganographyState.encodedOutputAvailable) {
+      textSteganographySavedName = null;
+    }
     if (!textSteganographyState.decodedPayloadAvailable) {
       textSteganographyDecodedIdentity = null;
     }

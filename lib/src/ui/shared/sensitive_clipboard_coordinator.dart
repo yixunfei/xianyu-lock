@@ -57,6 +57,10 @@ class SensitiveClipboardCoordinator with WidgetsBindingObserver {
 
   final Duration ttl;
   final ToolboxSecureClipboardClient _client;
+  Duration get effectiveTtl => HighRiskSessionPolicy.clipboardTtl(ttl);
+  // Keep the exact grant used for the successful write, even if policy changes.
+  late Duration _committedTtl;
+  int get lastCopySeconds => _committedTtl.inSeconds;
   int _generation = 0;
   bool _disposed = false;
   bool _otpRiskAcceptedForSession = false;
@@ -305,6 +309,7 @@ class SensitiveClipboardCoordinator with WidgetsBindingObserver {
           return false;
         }
         _ownedClipboard = ownership;
+        _committedTtl = grant.ttl;
         if (grant.rememberOtpRiskAfterCommit) {
           _otpRiskAcceptedForSession = true;
         }
@@ -741,6 +746,11 @@ class _SensitiveClipboardHarnessState
             '$_copies',
             key: const ValueKey<String>('crypto_clipboard_test_count'),
           ),
+          if (_copies > 0)
+            Text(
+              '${_coordinator.lastCopySeconds}',
+              key: const ValueKey('crypto_clipboard_test_ttl'),
+            ),
         ],
       ),
     );

@@ -47,6 +47,7 @@ void main() {
       expect(remaining.map((e) => e.folder), isNot(contains(item.folder)));
     },
   );
+  _replacementTest(() => store, output);
   test('changed files and revocation stop export and deletion', () async {
     final file = await output(SavedOutputFolder.files, 'a.bin');
     final item = (await store.list(current)).items.single;
@@ -126,6 +127,35 @@ void _linkedDirectoryTest(
       } finally {
         await link.delete();
       }
+    },
+  );
+}
+
+void _replacementTest(
+  SavedOutputsStore Function() getStore,
+  Future<File> Function(SavedOutputFolder, String) output,
+) {
+  bool current() => true;
+  test(
+    'replacement after validation is preserved even with matching size',
+    () async {
+      final store = getStore();
+      final file = await output(SavedOutputFolder.downloads, 'example.bin');
+      final item = (await store.list(current)).items.single;
+      var checks = 0;
+      await expectLater(
+        store.delete(item, () {
+          if (++checks == 6) {
+            file.renameSync('${file.path}.old');
+            file.writeAsBytesSync([7, 8, 9]);
+            file.setLastModifiedSync(item.modified);
+          }
+          return true;
+        }),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await file.readAsBytes(), [7, 8, 9]);
+      expect((await store.list(current)).items, hasLength(2));
     },
   );
 }

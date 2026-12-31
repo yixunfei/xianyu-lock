@@ -33,6 +33,7 @@ final class ToolboxAsymmetricKeyRepository
     Future<Directory> Function()? directoryProvider,
     AsymmetricCryptoEngine? engine,
     FutureOr<void> Function(File pending)? beforePendingOpenForTesting,
+    Future<void> Function(File target)? afterBackupForTesting,
   }) : _engine = engine ?? AsymmetricCryptoEngine(),
        super(
          AsymmetricKeyRepositoryFileIo(
@@ -40,6 +41,7 @@ final class ToolboxAsymmetricKeyRepository
                directoryProvider ?? getApplicationSupportDirectory,
            repositoryDirectoryName: _repositoryDirectoryName,
            beforePendingOpenForTesting: beforePendingOpenForTesting,
+           afterBackupForTesting: afterBackupForTesting,
          ),
        );
 
@@ -54,8 +56,7 @@ final class ToolboxAsymmetricKeyRepository
 
   Stream<int> get changes => _changeEvents.stream;
 
-  Future<List<ToolboxAsymmetricKeyRecord>> list() async {
-    await _writeTail;
+  Future<List<ToolboxAsymmetricKeyRecord>> list() => _serialized(() async {
     final entries = await _readCatalog();
     final records = entries.values.map((entry) => entry.record).toList()
       ..sort((left, right) {
@@ -67,7 +68,7 @@ final class ToolboxAsymmetricKeyRepository
             : left.fingerprint.compareTo(right.fingerprint);
       });
     return List<ToolboxAsymmetricKeyRecord>.unmodifiable(records);
-  }
+  });
 
   Future<ToolboxAsymmetricKeyRecord> importPublicKey({
     required String displayName,
@@ -102,17 +103,25 @@ final class ToolboxAsymmetricKeyRepository
           publicDigest: publicDigest,
           privateDigest: existing?.privateDigest,
         );
-        await _files.writePemIfAbsent(
-          await _files.publicFile(
-            info.publicKeyFingerprint,
-            createDirectory: true,
-          ),
+        final publicFile = await _files.publicFile(
+          info.publicKeyFingerprint,
+          createDirectory: true,
+        );
+        final created = await _files.writePemIfAbsent(
+          publicFile,
           publicBytes,
           expectedDigest: publicDigest,
           maximumBytes: _maximumPemBytes,
         );
         catalog[info.publicKeyFingerprint] = entry;
-        await _writeCatalog(catalog);
+        try {
+          await _writeCatalog(catalog);
+        } on Object {
+          if (created) {
+            await _files.deleteRegularFile(publicFile, bestEffort: true);
+          }
+          rethrow;
+        }
         return entry.record;
       } finally {
         _wipe(publicBytes);
@@ -148,11 +157,16 @@ final class ToolboxAsymmetricKeyRepository
         fingerprint,
         createDirectory: true,
       );
+      final publicFile = await _files.publicFile(
+        fingerprint,
+        createDirectory: true,
+      );
+      var publicFileNeedsCleanup = false;
       var privateFileNeedsCleanup = false;
       try {
         final publicDigest = _digest(publicBytes);
-        await _files.writePemIfAbsent(
-          await _files.publicFile(fingerprint, createDirectory: true),
+        publicFileNeedsCleanup = await _files.writePemIfAbsent(
+          publicFile,
           publicBytes,
           expectedDigest: publicDigest,
           maximumBytes: _maximumPemBytes,
@@ -178,9 +192,13 @@ final class ToolboxAsymmetricKeyRepository
         );
         catalog[fingerprint] = entry;
         await _writeCatalog(catalog);
+        publicFileNeedsCleanup = false;
         privateFileNeedsCleanup = false;
         return entry.record;
       } finally {
+        if (publicFileNeedsCleanup && existing == null) {
+          await _files.deleteRegularFile(publicFile, bestEffort: true);
+        }
         if (privateFileNeedsCleanup) {
           await _files.deleteRegularFile(privateFile, bestEffort: true);
         }
@@ -222,8 +240,7 @@ final class ToolboxAsymmetricKeyRepository
     });
   }
 
-  Future<String> loadPublicKey(String fingerprint) async {
-    await _writeTail;
+  Future<String> loadPublicKey(String fingerprint) => _serialized(() async {
     _validateFingerprint(fingerprint);
     final catalog = await _readCatalog();
     final entry = catalog[fingerprint];
@@ -246,13 +263,12 @@ final class ToolboxAsymmetricKeyRepository
       );
     }
     return pem;
-  }
+  });
 
   Future<CryptoNativeAsymmetricKey> loadEncryptedPrivateKeyHandle({
     required String fingerprint,
     required CryptoNativeCredentialHandle passphrase,
-  }) async {
-    await _writeTail;
+  }) => _serialized(() async {
     _validateFingerprint(fingerprint);
     final catalog = await _readCatalog();
     final entry = catalog[fingerprint];
@@ -302,7 +318,7 @@ final class ToolboxAsymmetricKeyRepository
     } finally {
       _wipe(expectedDigest);
     }
-  }
+  });
 
   Uint8List _digestBytes(String value) {
     if (!_validDigest(value)) {
@@ -415,7 +431,13 @@ final class ToolboxAsymmetricKeyRepository
     });
   }
 
-  Future<T> _mutate<T>(Future<T> Function() operation) {
+  Future<T> _mutate<T>(Future<T> Function() operation) =>
+      _serialized(operation, notify: true);
+
+  Future<T> _serialized<T>(
+    Future<T> Function() operation, {
+    bool notify = false,
+  }) {
     final queued = _writeTail.then<T>((_) async {
       final directory = await _files.repositoryDirectory(create: true);
       final key = path.normalize(directory.absolute.path);
@@ -423,8 +445,7 @@ final class ToolboxAsymmetricKeyRepository
       final serialized = previous.then<T>(
         (_) => _files.runWithRepositoryLock(() async {
           final result = await operation();
-          _changeRevision += 1;
-          _changeEvents.add(_changeRevision);
+          if (notify) _changeEvents.add(++_changeRevision);
           return result;
         }),
       );

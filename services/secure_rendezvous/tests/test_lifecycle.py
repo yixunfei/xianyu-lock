@@ -129,6 +129,13 @@ class RendezvousLifecycleTests(unittest.TestCase):
         with closing(RendezvousStore(self.path)) as reopened:
             self.assertEqual(reopened._db.execute("SELECT count(*) FROM rooms").fetchone(), (0,))
 
+        self.store.check_health()
+        self.store.create(self.digest, 1)
+        self.store.create(self.digest, 120)
+        for invalid in (True, False):
+            with self.assertRaises(RendezvousError):
+                self.store.create(self.digest, invalid)
+
     def test_failed_schema_setup_releases_write_lock_immediately(self):
         other = self.path.with_name("incomplete.db")
         with closing(sqlite3.connect(other)) as db:

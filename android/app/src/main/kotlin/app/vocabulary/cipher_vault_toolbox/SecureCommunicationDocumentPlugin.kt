@@ -3,6 +3,7 @@ package app.vocabulary.cipher_vault_toolbox
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -11,7 +12,12 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /** Owns one SAF destination. The URI never crosses into Dart or persistent logs. */
-internal class SecureCommunicationDocumentPlugin(private val activity: Activity) {
+internal class SecureCommunicationDocumentPlugin(
+    private val activity: Activity,
+    private val launch: (Intent, Int) -> Unit = { intent, code -> activity.startActivityForResult(intent, code) },
+    private val openDocument: (Uri, String, CancellationSignal) -> android.content.res.AssetFileDescriptor? =
+        { uri, mode, signal -> activity.contentResolver.openAssetFileDescriptor(uri, mode, signal) },
+) {
     private var channel: MethodChannel? = null
     private var pending: Request? = null
 
@@ -35,7 +41,7 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
         }
         val uri = data?.data
         if (uri?.scheme != "content" || uri.toString().length > 8192) {
-            request.finish("cancelled")
+            request.finish("invalid")
             pending = null
             return true
         }
@@ -44,13 +50,13 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
         return true
     }
 
-    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+    internal fun handle(call: MethodCall, result: MethodChannel.Result) {
         val arguments = call.arguments as? Map<*, *> ?: run {
             result.error("invalid", "Invalid document request", null)
             return
         }
         val id = arguments["id"] as? String
-        if (id == null || !id.matches(Regex("[a-zA-Z0-9-]{1,128}"))) {
+        if (id == null || !validRequestId(id)) {
             result.error("invalid", "Invalid document request", null)
             return
         }
@@ -81,20 +87,20 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
             return
         }
         if (pending != null) {
-            result.success(mapOf("id" to id, "status" to "cancelled"))
+            result.error("busy", "Document operation still active", null)
             return
         }
         val request = Request(id, result)
         pending = request
         try {
-            activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "application/octet-stream"
                 putExtra(Intent.EXTRA_TITLE, name)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }, REQUEST_CODE)
         } catch (_: Exception) {
-            request.finish("cancelled")
+            request.finish("unavailable")
             pending = null
         }
     }
@@ -130,8 +136,16 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
     }
 
     private fun write(request: Request, bytes: ByteArray): Map<String, Any>? = try {
-        val resolver = activity.contentResolver
         val uri = checkNotNull(request.uri)
+        fun <T : Closeable> open(mode: String, stream: (android.content.res.AssetFileDescriptor) -> T): T {
+            val descriptor = openDocument(uri, mode, request.signal) ?: throw IOException()
+            return try {
+                request.attach(stream(descriptor))
+            } catch (error: Exception) {
+                descriptor.close()
+                throw error
+            }
+        }
         val deadline = System.nanoTime() + 30_000_000_000L
         val digest = SecureCommunicationDocumentWriter.writeAndVerify(
             bytes,
@@ -141,9 +155,9 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
                     // Opening with truncation itself crosses the write boundary.
                     request.started = true
                 }
-                request.attach(resolver.openOutputStream(uri, "wt") ?: throw IOException())
+                open("wt") { it.createOutputStream() }
             },
-            input = { request.attach(resolver.openInputStream(uri) ?: throw IOException()) },
+            input = { open("r") { it.createInputStream() } },
             checkpoint = { check(!request.cancelled && System.nanoTime() < deadline) },
         )
         mapOf("length" to bytes.size, "digest" to digest)
@@ -151,6 +165,7 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
 
     private class Request(val id: String, var result: MethodChannel.Result?) {
         var uri: Uri? = null
+        val signal = CancellationSignal()
         var worker = false
         @Volatile var cancelled = false
         @Volatile var started = false
@@ -173,8 +188,9 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
                 owned = stream
             }
             finish(if (started) "indeterminate" else "cancelled")
-            if (owned != null) thread(name = "communication-document-close") {
-                try { owned.close() } catch (_: Exception) { }
+            if (worker) thread(name = "communication-document-close") {
+                try { signal.cancel() } catch (_: Exception) { }
+                try { owned?.close() } catch (_: Exception) { }
             }
         }
 
@@ -185,6 +201,8 @@ internal class SecureCommunicationDocumentPlugin(private val activity: Activity)
     }
 
     companion object {
+        fun validRequestId(id: String) = id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))
+
         const val CHANNEL = "app.vocabulary.cipher_vault_toolbox/communication_document"
         private const val REQUEST_CODE = 0x6c74
     }

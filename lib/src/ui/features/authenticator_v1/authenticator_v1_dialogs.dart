@@ -300,3 +300,47 @@ String _algorithmName(CryptoNativeHmacAlgorithm algorithm) =>
       CryptoNativeHmacAlgorithm.sha512 => 'HMAC-SHA-512',
       _ => throw ArgumentError.value(algorithm, 'algorithm'),
     };
+
+Future<bool> confirmAuthenticatorHotp(
+  BuildContext context,
+  AuthenticatorV1Account account,
+) async {
+  if (!context.mounted) {
+    return false;
+  }
+  return await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            cryptoToolText(
+              context,
+              'toolbox.crypto.otp.auth_hotp_confirm_title',
+            ),
+          ),
+          content: Text(
+            cryptoToolText(
+              context,
+              'toolbox.crypto.otp.auth_hotp_confirm_body',
+              params: <String, Object?>{'counter': account.counter!},
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(
+                cryptoToolText(
+                  context,
+                  'toolbox.crypto.otp.auth_hotp_generate_action',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}

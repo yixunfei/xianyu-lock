@@ -1,16 +1,89 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import '../../../../core/security/sensitive_bytes.dart';
+import '../../../../services/crypto_native/crypto_native_sha256.dart';
 
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as path;
 
 import 'authenticator_file_store_contracts.dart';
+import 'authenticator_file_store_internal.dart';
 import 'authenticator_file_store_locking.dart';
 
 @internal
 mixin AuthenticatorFileStoreSidecars on AuthenticatorFileStoreLocking {
+  // A rolling backup has a canonical name bound to the exact two ciphertext
+  // versions. Legacy, interrupted and foreign copies are never age-pruned.
+  // Two choices allow even an unchanged file to be saved repeatedly.
+  Iterable<File> _managedPaths(
+    File target,
+    ToolboxAuthenticatorRepositoryFileVersion backup,
+    ToolboxAuthenticatorRepositoryFileVersion successor,
+  ) sync* {
+    for (final slot in [0, 1]) {
+      final name = sha256
+          .convert(
+            ascii.encode(
+              'CVT/Authenticator/recovery/v1/$slot/${backup.sha256Hex}/${successor.sha256Hex}',
+            ),
+          )
+          .toString()
+          .substring(0, 32);
+      yield File('${target.path}.$name.recovery');
+    }
+  }
+
+  Future<File> authFileManagedPath(
+    File target,
+    ToolboxAuthenticatorRepositoryFileVersion backup,
+    ToolboxAuthenticatorRepositoryFileVersion successor,
+  ) async {
+    for (final candidate in _managedPaths(target, backup, successor)) {
+      if (await FileSystemEntity.type(candidate.path, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return candidate;
+      }
+    }
+    return authFileNewSidecar(target, 'recovery');
+  }
+
+  bool authFileIsManagedRecovery(
+    File target,
+    File candidate,
+    ToolboxAuthenticatorRepositoryFileVersion backup,
+    ToolboxAuthenticatorRepositoryFileVersion current,
+  ) => _managedPaths(
+    target,
+    backup,
+    current,
+  ).any((item) => item.path == candidate.path);
+
+  Future<AuthenticatorManagedRecovery?> authFileFindManagedRecovery(
+    File target,
+    ToolboxAuthenticatorRepositoryFileVersion current,
+  ) async {
+    AuthenticatorManagedRecovery? matched;
+    final budget = AuthenticatorRecoveryScanBudget(maxRecoveryScanBytes);
+    for (final file in await authFileSidecarFiles(target)) {
+      if (authFileSidecarKind(target, file) !=
+          ToolboxAuthenticatorRepositoryRecoveryCandidateKind.recovery) {
+        continue;
+      }
+      try {
+        final version = await authFileReadVersion(file, recoveryBudget: budget);
+        if (authFileIsManagedRecovery(target, file, version, current)) {
+          if (matched != null) return null;
+          matched = (file: file, version: version);
+        }
+      } on ToolboxAuthenticatorRepositoryFileStoreException {
+        // An unreadable orphan is never considered for automatic rotation.
+      }
+    }
+    return matched;
+  }
+
   ToolboxAuthenticatorRepositoryRecoveryCandidateKind? authFileSidecarKind(
     File target,
     File candidate,

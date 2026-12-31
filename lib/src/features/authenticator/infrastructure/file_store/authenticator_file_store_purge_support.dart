@@ -14,7 +14,10 @@ import 'authenticator_file_store_sidecars.dart';
 @internal
 mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
   Future<List<AuthenticatorRecoverySidecar>>
-  authFileInspectCanonicalSidecarsForPurge(File target) async {
+  authFileInspectCanonicalSidecarsForPurge(
+    File target, {
+    ToolboxAuthenticatorRepositoryFileVersion? historyTarget,
+  }) async {
     final files = await authFileSidecarFiles(target);
     files.sort(
       (left, right) =>
@@ -44,7 +47,48 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
         AuthenticatorRecoverySidecar(file: file, kind: kind, length: length),
       );
     }
-    return output;
+    if (historyTarget == null) return output;
+    final history = <AuthenticatorRecoverySidecar>[];
+    final budget = AuthenticatorRecoveryScanBudget(maxRecoveryScanBytes);
+    DateTime? newest;
+    bool keepManaged = false;
+    int keep = -1;
+    for (final item in output) {
+      if (item.kind !=
+          ToolboxAuthenticatorRepositoryRecoveryCandidateKind.recovery) {
+        continue;
+      }
+      final version = await authFileReadVersion(
+        item.file,
+        recoveryBudget: budget,
+      );
+      final modified = await item.file.lastModified();
+      // A verified predecessor is newer than a legacy copy even if the clock
+      // moved backwards or a copied file has a future timestamp.
+      final managed = authFileIsManagedRecovery(
+        target,
+        item.file,
+        version,
+        historyTarget,
+      );
+      if (newest == null ||
+          (managed && !keepManaged) ||
+          (managed == keepManaged && modified.isAfter(newest))) {
+        newest = modified;
+        keepManaged = managed;
+        keep = history.length;
+      }
+      history.add(
+        AuthenticatorRecoverySidecar(
+          file: item.file,
+          kind: item.kind,
+          length: version.length,
+          version: version,
+        ),
+      );
+    }
+    if (keep >= 0) history.removeAt(keep);
+    return history;
   }
 
   ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope
@@ -134,6 +178,7 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
         ToolboxAuthenticatorRepositoryRecoveryCandidateKind.failedCommit => 3,
       });
       addUint64(sidecar.length);
+      if (sidecar.version case final version?) addText(version.sha256Hex);
     }
     return sha256.convert(input.takeBytes()).toString();
   }
@@ -142,6 +187,8 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
   authFilePurgeCanonicalSidecarsUnlocked(
     File target, {
     required List<AuthenticatorRecoverySidecar> initialSidecars,
+    ToolboxAuthenticatorRepositoryFileVersion? historyTarget,
+    bool Function()? isCurrent,
   }) async {
     var deletedCount = 0;
     var deletedBytes = 0;
@@ -150,6 +197,15 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
       await Future<void>.sync(
         () => beforeSidecarDeleteForTesting?.call(sidecar.file, index),
       );
+      if (historyTarget != null &&
+          (!(await authFileReadVersion(target)).matches(historyTarget) ||
+              !(await authFileReadVersion(sidecar.file))
+                  .matches(sidecar.version!))) {
+        throw const ToolboxAuthenticatorRepositoryFileStoreException(
+          ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+          'Authenticator history changed during cleanup.',
+        );
+      }
       if (authFileSidecarKind(target, sidecar.file) != sidecar.kind ||
           await FileSystemEntity.type(sidecar.file.path, followLinks: false) !=
               FileSystemEntityType.file ||
@@ -159,6 +215,12 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
         throw const ToolboxAuthenticatorRepositoryFileStoreException(
           ToolboxAuthenticatorRepositoryFileStoreError.conflict,
           'Authenticator recovery sidecar changed while purge was pending.',
+        );
+      }
+      if (isCurrent?.call() == false) {
+        throw const ToolboxAuthenticatorRepositoryFileStoreException(
+          ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+          'Authenticator cleanup is no longer authorized.',
         );
       }
       await sidecar.file.delete();
@@ -175,7 +237,10 @@ mixin AuthenticatorFileStorePurgeSupport on AuthenticatorFileStoreSidecars {
         () => afterSidecarDeleteForTesting?.call(sidecar.file, index),
       );
     }
-    final residual = await authFileInspectCanonicalSidecarsForPurge(target);
+    final residual = await authFileInspectCanonicalSidecarsForPurge(
+      target,
+      historyTarget: historyTarget,
+    );
     final residualBytes = residual.fold<int>(
       0,
       (sum, item) => sum + item.length,

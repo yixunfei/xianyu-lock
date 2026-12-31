@@ -23,6 +23,7 @@ fn sqlcipher_configuration_is_exact_and_wrong_or_missing_keys_are_rejected() {
         let provider = SqlCipherDatabase::open(database.path(), &DATABASE_KEY).unwrap();
         let settings = provider.settings();
         assert_eq!(settings.sqlite_version, "3.54.1");
+        assert_diagnostics_disabled(provider.connection());
         assert_eq!(provider.cipher_version(), REQUIRED_SQLCIPHER_VERSION);
         assert_eq!(settings.provider, REQUIRED_PROVIDER);
         assert!(
@@ -38,6 +39,7 @@ fn sqlcipher_configuration_is_exact_and_wrong_or_missing_keys_are_rejected() {
     }
     assert!(SqlCipherDatabase::open(database.path(), &WRONG_DATABASE_KEY).is_err());
     let unkeyed = rusqlite::Connection::open(database.path()).unwrap();
+    assert_diagnostics_disabled(&unkeyed);
     assert!(
         unkeyed
             .query_row("SELECT count(*) FROM key_probe;", [], |row| row
@@ -152,6 +154,13 @@ fn sqlcipher_rolls_back_atomically_and_reopens_with_the_exact_key() {
         .unwrap();
     assert_eq!(rolled_back, 0);
     assert_eq!(committed, 1);
+}
+
+fn assert_diagnostics_disabled(connection: &rusqlite::Connection) {
+    let sources: String = connection
+        .query_row("PRAGMA cipher_log_source;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sources, "NONE");
 }
 
 fn assert_encrypted(bytes: &[u8], sentinel: &str) {

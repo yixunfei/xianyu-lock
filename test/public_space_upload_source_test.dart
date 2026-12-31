@@ -21,6 +21,26 @@ void main() {
   });
 
   test(
+    'preserves trailing Unicode whitespace in selected upload paths',
+    () async {
+      const name = 'in.bin\u00a0';
+      final file = File('${sandbox.path}/$name');
+      await file.writeAsBytes([4, 5, 6]);
+      for (final sibling in [false, true]) {
+        if (sibling) await File(file.path.trim()).writeAsBytes([1, 2, 3]);
+        final source = await createPublicSpaceUploadSource(
+          PlatformFile(name: name, size: 3, path: file.path),
+        );
+        expect(source.fileName, name);
+        expect(
+          await source.createPayload().openStream().expand((c) => c).toList(),
+          [4, 5, 6],
+        );
+      }
+    },
+  );
+
+  test(
     'streams the selected regular file without a full memory copy',
     () async {
       final file = File('${sandbox.path}${Platform.pathSeparator}source.bin');

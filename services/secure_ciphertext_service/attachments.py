@@ -19,7 +19,8 @@ def provision_attachment(store: CiphertextStore, file_id: str, total_bytes: int,
     """
     if (not re.fullmatch(r"[0-9a-f]{32}", file_id) or int(file_id, 16) == 0
             or type(total_bytes) is not int or not 0 < total_bytes <= MAX_ATTACHMENT_BYTES
-            or type(chunk_bytes) is not int or not 1 <= chunk_bytes <= DEFAULT_CHUNK_BYTES):
+            or type(chunk_bytes) is not int or not 1 <= chunk_bytes <= DEFAULT_CHUNK_BYTES
+            or (total_bytes > chunk_bytes and chunk_bytes < 64 * 1024)):
         raise ValueError("Invalid attachment geometry")
     count = (total_bytes + chunk_bytes - 1) // chunk_bytes
     if count > MAX_ROUTES:

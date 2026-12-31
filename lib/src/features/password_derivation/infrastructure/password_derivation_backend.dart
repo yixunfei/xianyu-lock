@@ -3,6 +3,10 @@ import 'dart:typed_data';
 import '../../../services/crypto_native/crypto_native.dart';
 import '../domain/password_derivation_profile.dart';
 
+final class PasswordDerivationCancelled implements Exception {
+  const PasswordDerivationCancelled();
+}
+
 enum FingerprintKeyMode {
   raw(1),
   combined(2);

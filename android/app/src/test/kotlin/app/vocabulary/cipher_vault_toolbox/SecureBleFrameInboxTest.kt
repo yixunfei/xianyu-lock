@@ -66,6 +66,22 @@ class SecureBleFrameInboxTest {
         assertEquals(1, inbox.takeFrames("other").size)
     }
 
+    @Test(timeout = 1000)
+    fun mtuReframingPreservesReceiptAndCapsCharacteristicValues() {
+        val inbox = SecureBleFrameInbox()
+        inbox.accept("peer", frame(0, ByteArray(478), length = 479))
+        inbox.accept("peer", frame(1, byteArrayOf(1), length = 479))
+        assertThrows(SecureBleFailure::class.java) { inbox.framesForMtu("peer", 23) }
+        for (mtu in listOf(517, 247, 100)) {
+            val receiver = SecureBleFrameInbox()
+            inbox.framesForMtu("peer", mtu).forEach {
+                assertTrue(it.size <= minOf(512, mtu - 3))
+                receiver.accept("peer", it)
+            }
+            assertArrayEquals(inbox.receipt("peer"), receiver.receipt("peer"))
+        }
+    }
+
     private fun frame(index: Int, payload: ByteArray, stream: Int = 0x10203040,
         length: Int = 3, count: Int = 2): ByteArray {
         val buffer = ByteBuffer.allocate(payload.size + 34)

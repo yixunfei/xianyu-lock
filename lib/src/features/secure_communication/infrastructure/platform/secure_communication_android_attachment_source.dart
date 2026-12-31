@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/io/document_source_failure.dart';
+import 'attachment_source_cleanup.dart';
 import '../../domain/secure_communication_limits.dart';
 import '../../../../services/secure_communication_recorded_send.dart';
 import '../../../../services/toolbox_picker_interaction.dart';
@@ -19,36 +20,28 @@ import '../../../../services/toolbox_platform_file_picker_interaction.dart';
 final class SecureCommunicationAndroidAttachmentSource {
   SecureCommunicationAndroidAttachmentSource._({
     required this.id,
-    required this.path,
+    required this._path,
     required this.length,
   });
 
   final String id;
-  final String path;
+  final String _path;
+  String get path =>
+      _cleanup.revoked ? (throw StateError('Attachment is released.')) : _path;
   final int length;
-  bool _released = false;
+  final _cleanup = AttachmentSourceCleanup();
 
   @visibleForTesting
   SecureCommunicationAndroidAttachmentSource.forTesting({
     required this.id,
-    required this.path,
+    required this._path,
     required this.length,
   });
 
-  Future<void> release() async {
-    if (_released) return;
-    _released = true;
-    try {
-      await SecureCommunicationAndroidAttachmentSourcePicker._invoke(
-        'release',
-        id,
-      ).timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // Native cleanup is also performed when the Activity is destroyed.
-      // Preserve the caller's operation result when the release reply is
-      // unavailable during a lifecycle transition.
-    }
-  }
+  Future<bool> release() => _cleanup.release(
+    () =>
+        SecureCommunicationAndroidAttachmentSourcePicker._invoke('release', id),
+  );
 }
 
 /// Android-only SAF source picker with exact picker ownership semantics.
@@ -61,6 +54,7 @@ final class SecureCommunicationAndroidAttachmentSourcePicker {
 
   static Future<SecureCommunicationAndroidAttachmentSource?> pick({
     required ToolboxPickerInteractionCoordinator coordinator,
+    void Function(AttachmentCleanupNotice)? onCleanup,
     int maxBytes = SecureCommunicationLimits.maxAttachmentBytes,
     Duration pickerTimeout = const Duration(seconds: 60),
   }) async {
@@ -70,6 +64,10 @@ final class SecureCommunicationAndroidAttachmentSourcePicker {
       throw ArgumentError.value(maxBytes, 'maxBytes');
     }
     final id = SecureCommunicationRecordedSend.newLogicalOperationId();
+    final cleanup = AttachmentPickerCleanup(
+      (method) => _invoke(method, id),
+      onCleanup,
+    );
     SecureCommunicationAndroidAttachmentSource? source;
     try {
       source =
@@ -86,6 +84,7 @@ final class SecureCommunicationAndroidAttachmentSourcePicker {
                 id,
                 arguments: {'maxBytes': maxBytes},
               );
+              cleanup.observe(response);
               final selected = parseSelectedResponse(
                 response,
                 id: id,
@@ -128,7 +127,7 @@ final class SecureCommunicationAndroidAttachmentSourcePicker {
       // picker cancellation, timeout, malformed response, or stale lifecycle
       // result must release the native request immediately.
       if (source == null) {
-        await _invokeCancel(id);
+        await cleanup.cancel();
       }
     }
   }
@@ -200,13 +199,5 @@ final class SecureCommunicationAndroidAttachmentSourcePicker {
       );
     }
     return raw.cast<Object?, Object?>();
-  }
-
-  static Future<void> _invokeCancel(String id) async {
-    try {
-      await _invoke('cancel', id).timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // The native request remains bounded and is cleaned up on Activity close.
-    }
   }
 }

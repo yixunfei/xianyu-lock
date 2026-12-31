@@ -13,7 +13,93 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
     final admissionCancellation = veraCryptRegisterKdfOperation();
     final staging = VeraCryptCreationStaging();
     Future<bool>? pendingProviderExport;
+    VoidCallback? cancelProvider;
     var destinationPath = plan.destination.localPath;
+    _beginStreamingProgress();
+    try {
+      if (destinationPath == null) {
+        final cache = await getTemporaryDirectory();
+        final stagingRoot = await Directory(
+          '${cache.path}${Platform.pathSeparator}veracrypt_create',
+        ).create(recursive: true);
+        final stagingDirectory = await staging.createIn(stagingRoot);
+        destinationPath =
+            '${stagingDirectory.path}${Platform.pathSeparator}${plan.suggestedName}';
+      }
+      if (!veraCryptIsOperationCurrent(operationEpoch)) return;
+      final created = await _generateStreamingContainer(
+        plan,
+        destinationPath,
+        operationEpoch,
+        admissionCancellation,
+      );
+      if (!veraCryptIsOperationCurrent(operationEpoch)) {
+        return;
+      }
+      if (plan.destination.usesDeferredProvider) {
+        cancelProvider = () => unawaited(
+          VeraCryptContainerExportPlatform().cancelExport(created.path),
+        );
+        setState(() {
+          veraCryptCancelProviderExport = cancelProvider;
+          veraCryptCreateProgress = null;
+          veraCryptCreateStatus = cryptoToolText(
+            context,
+            'cipher_vault.ui.saving.2c9b4d88c6ff',
+          );
+        });
+      }
+      final displayedName = plan.destination.usesDeferredProvider
+          ? await _veraCryptExportStreamingContainer(
+              plan,
+              created,
+              operationEpoch: operationEpoch,
+              onStarted: (future) => pendingProviderExport = future,
+            )
+          : plan.suggestedName;
+      if (!veraCryptIsOperationCurrent(operationEpoch)) return;
+      if (displayedName == null) {
+        setState(() {
+          veraCryptCreateBusy = false;
+          veraCryptCreateProgress = null;
+          if (veraCryptCreateStatus != null &&
+              !veraCryptPendingSaveIndeterminate) {
+            veraCryptCreateStatus = cryptoToolText(
+              context,
+              'toolbox.crypto.outputs.cancelled',
+            );
+          }
+        });
+        return;
+      }
+      _veraCryptAdoptStreamingCreated(created, displayedName);
+    } on Object catch (error) {
+      if (veraCryptIsOperationCurrent(operationEpoch)) {
+        veraCryptShowCreateFailure(error, clearBusy: true);
+      }
+    } finally {
+      if (identical(veraCryptCancelProviderExport, cancelProvider)) {
+        veraCryptCancelProviderExport = null;
+      }
+      veraCryptFinishKdfOperation(admissionCancellation);
+      final providerExport = pendingProviderExport;
+      // Android can unlink its private staging name while a cancelled
+      // provider is draining. An already-open descriptor stays valid until
+      // the worker closes it. Other platforms may require the path longer.
+      if (providerExport != null && !Platform.isAndroid) {
+        unawaited(
+          providerExport.then<void>(
+            (_) => staging.clear(),
+            onError: (Object _, StackTrace _) => staging.clear(),
+          ),
+        );
+      } else {
+        await staging.clear();
+      }
+    }
+  }
+
+  void _beginStreamingProgress() {
     setState(() {
       veraCryptCreateBusy = true;
       veraCryptCreateProgress = const ToolboxVeraCryptCreateProgress(
@@ -27,79 +113,53 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
         'toolbox.crypto.veracrypt.create.creating',
       );
     });
-    try {
-      if (destinationPath == null) {
-        final cache = await getTemporaryDirectory();
-        final stagingRoot = await Directory(
-          '${cache.path}${Platform.pathSeparator}veracrypt_create',
-        ).create(recursive: true);
-        final stagingDirectory = await staging.createIn(stagingRoot);
-        destinationPath =
-            '${stagingDirectory.path}${Platform.pathSeparator}${plan.suggestedName}';
-      }
-      final created = await scheduleVeraCryptSecurityWork(
-        controller: veraCryptAdmissionController,
-        spec: buildVeraCryptCreateWorkSpec(
-          operationId: nextVeraCryptAdmissionOperationId('stream-create'),
-          sourceLength: _veraCryptTotalSourceBytes(plan),
-          pim: plan.pim,
-          kdf: plan.kdf,
-        ),
-        cancellationToken: admissionCancellation.admission,
-        body: () async {
-          final operation = await const VeraCryptCreateWorker().start(
-            request: _veraCryptBuildStreamingRequest(plan, destinationPath!),
-            onProgress: (progress) {
-              if (veraCryptIsOperationCurrent(operationEpoch)) {
-                setState(() {
-                  veraCryptCreateProgress = progress;
-                  veraCryptCreateStatus = _veraCryptStreamingProgressText(
-                    progress,
-                  );
-                });
-              }
-            },
-          );
-          veraCryptActiveCreateOperation = operation;
-          return operation.result;
-        },
-        disposeCancelledResult: _veraCryptDeleteCancelledOutput,
-      );
-      if (!veraCryptIsOperationCurrent(operationEpoch)) {
-        return;
-      }
-      final displayedName = plan.destination.usesDeferredProvider
-          ? await _veraCryptExportStreamingContainer(
-              plan,
-              created,
-              onStarted: (future) => pendingProviderExport = future,
-            )
-          : plan.suggestedName;
-      if (displayedName == null ||
-          !veraCryptIsOperationCurrent(operationEpoch)) {
-        setState(() => veraCryptCreateBusy = false);
-        return;
-      }
-      _veraCryptAdoptStreamingCreated(created, displayedName);
-    } on Object catch (error) {
-      if (veraCryptIsOperationCurrent(operationEpoch)) {
-        veraCryptShowCreateFailure(error, clearBusy: true);
-      }
-    } finally {
-      veraCryptActiveCreateOperation = null;
-      veraCryptFinishKdfOperation(admissionCancellation);
-      final providerExport = pendingProviderExport;
-      if (providerExport != null) {
-        unawaited(
-          providerExport.then<void>(
-            (_) => staging.clear(),
-            onError: (Object _, StackTrace _) => staging.clear(),
-          ),
+  }
+
+  Future<ToolboxVeraCryptCreateFileResult> _generateStreamingContainer(
+    VeraCryptUiCreatePlan plan,
+    String destinationPath,
+    int operationEpoch,
+    VeraCryptKdfCancellation admissionCancellation,
+  ) {
+    return scheduleVeraCryptSecurityWork(
+      controller: veraCryptAdmissionController,
+      spec: buildVeraCryptCreateWorkSpec(
+        operationId: nextVeraCryptAdmissionOperationId('stream-create'),
+        sourceLength: _veraCryptTotalSourceBytes(plan),
+        pim: plan.pim,
+        kdf: plan.kdf,
+      ),
+      cancellationToken: admissionCancellation.admission,
+      body: () async {
+        final operation = await const VeraCryptCreateWorker().start(
+          request: _veraCryptBuildStreamingRequest(plan, destinationPath),
+          onProgress: (progress) {
+            if (veraCryptIsOperationCurrent(operationEpoch)) {
+              setState(() {
+                veraCryptCreateProgress = progress;
+                veraCryptCreateStatus = _veraCryptStreamingProgressText(
+                  progress,
+                );
+              });
+            }
+          },
         );
-      } else {
-        await staging.clear();
-      }
-    }
+        if (!veraCryptIsOperationCurrent(operationEpoch) ||
+            admissionCancellation.admission.isCancelled) {
+          operation.cancel();
+        } else {
+          veraCryptActiveCreateOperation = operation;
+        }
+        try {
+          return await operation.result;
+        } finally {
+          if (identical(veraCryptActiveCreateOperation, operation)) {
+            veraCryptActiveCreateOperation = null;
+          }
+        }
+      },
+      disposeCancelledResult: _veraCryptDeleteCancelledOutput,
+    );
   }
 
   int _veraCryptTotalSourceBytes(VeraCryptUiCreatePlan plan) {
@@ -181,6 +241,7 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
   Future<String?> _veraCryptExportStreamingContainer(
     VeraCryptUiCreatePlan plan,
     ToolboxVeraCryptCreateFileResult created, {
+    required int operationEpoch,
     required void Function(Future<bool> future) onStarted,
   }) async {
     final ToolboxPickerInteraction interaction;
@@ -194,12 +255,15 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
     final exportFuture = VeraCryptContainerExportPlatform().exportContainer(
       sourcePath: created.path,
       fileName: plan.suggestedName,
+      timeout: widget.savePickerTimeoutForTesting,
     );
     onStarted(exportFuture);
     final bool exported;
     try {
       exported = await exportFuture.timeout(widget.savePickerTimeoutForTesting);
     } on TimeoutException {
+      if (!veraCryptIsOperationCurrent(operationEpoch)) return null;
+      veraCryptCancelProviderExport?.call();
       veraCryptSavePickerCoordinator.cancel(
         interaction,
         reason: ToolboxPickerCancellationReason.pickerTimedOut,
@@ -207,21 +271,28 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
       veraCryptRecordSaveIndeterminate();
       return null;
     } on Object {
+      if (!veraCryptIsOperationCurrent(operationEpoch)) return null;
       veraCryptSavePickerCoordinator.cancel(interaction);
       rethrow;
     }
+    if (!veraCryptIsOperationCurrent(operationEpoch)) return null;
     if (!veraCryptSavePickerCoordinator.markPickerReturned(interaction) ||
         !await veraCryptSavePickerCoordinator.waitUntilAdoptable(
           interaction,
           timeout: widget.saveAdoptionTimeoutForTesting,
         ) ||
+        !veraCryptIsOperationCurrent(operationEpoch) ||
         !veraCryptSavePickerCoordinator.beginProviderMaterialization(
           interaction,
         ) ||
         !veraCryptSavePickerCoordinator.complete(interaction)) {
+      if (exported && veraCryptIsOperationCurrent(operationEpoch)) {
+        veraCryptRecordSaveIndeterminate();
+      }
       return null;
     }
-    return exported ? plan.suggestedName : null;
+    // The provider confirms completion only. It may rename the chosen file.
+    return exported ? '' : null;
   }
 
   String _veraCryptStreamingProgressText(
@@ -241,9 +312,11 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
       veraCryptCreateBusy = false;
       veraCryptCreateStatus = cryptoToolText(
         context,
-        'toolbox.crypto.veracrypt.create.success',
+        displayedName.isEmpty
+            ? 'toolbox.crypto.veracrypt.create.provider_success'
+            : 'toolbox.crypto.veracrypt.create.success',
         params: <String, Object?>{
-          'path': displayedName,
+          if (displayedName.isNotEmpty) 'path': displayedName,
           'size': veraCryptFormatBytes(created.containerSize),
         },
       );
@@ -270,7 +343,7 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
   @override
   void veraCryptCancelCreateWork() {
     final operation = veraCryptActiveCreateOperation;
-    if (!veraCryptCreateBusy) {
+    if (!veraCryptCreateBusy || veraCryptCancelProviderExport != null) {
       return;
     }
     veraCryptCancelActiveKdfOperation();
@@ -285,6 +358,7 @@ mixin VeraCryptPageStreamingCreation<TConfig extends VeraCryptPageConfig>
 
   void veraCryptShowCreateFailure(Object error, {bool clearBusy = false}) {
     setState(() {
+      veraCryptCreateProgress = null;
       if (clearBusy) {
         veraCryptCreateBusy = false;
       }

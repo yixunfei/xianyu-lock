@@ -12,8 +12,9 @@ import 'authenticator_extended_v1_index_codec.dart';
 
 final class AuthenticatorExtendedV1NativeSeedHandle
     implements AuthenticatorExtendedV1SeedHandle {
-  AuthenticatorExtendedV1NativeSeedHandle(CryptoNativeCredentialHandle credential)
-    : _credential = credential;
+  AuthenticatorExtendedV1NativeSeedHandle(
+    CryptoNativeCredentialHandle credential,
+  ) : _credential = credential;
 
   CryptoNativeCredentialHandle? _credential;
 
@@ -88,7 +89,9 @@ final class AuthenticatorExtendedV1Repository {
     Uint8List encryptedContainer,
   ) => ToolboxPasswordVaultV1.inspectKdfParameters(encryptedContainer);
 
-  static AuthenticatorExtendedV1OpenResult _wrap(PasswordVaultV1OpenResult opened) {
+  static AuthenticatorExtendedV1OpenResult _wrap(
+    PasswordVaultV1OpenResult opened,
+  ) {
     if (opened.view != PasswordVaultV1View.primary) {
       opened.session.dispose();
       throw const FormatException(
@@ -117,7 +120,9 @@ final class AuthenticatorExtendedV1Session {
       _inner.authenticatorExtendedV1IndexBytes(),
     );
     if (records.length > authenticatorExtendedV1MaximumAccounts) {
-      throw const FormatException('Extended Authenticator v1 repository is too large.');
+      throw const FormatException(
+        'Extended Authenticator v1 repository is too large.',
+      );
     }
     return records;
   }
@@ -219,8 +224,9 @@ final class AuthenticatorExtendedV1Session {
     if (!account.isTotp) {
       throw ArgumentError.value(account.type, 'account.type');
     }
-    final seconds = timestamp.toUtc().millisecondsSinceEpoch ~/ 1000;
-    if (seconds < 0) {
+    final micros = timestamp.microsecondsSinceEpoch;
+    final seconds = micros ~/ Duration.microsecondsPerSecond;
+    if (micros < 0) {
       throw ArgumentError.value(timestamp, 'timestamp');
     }
     final seed = _inner.revealField(
@@ -248,8 +254,9 @@ final class AuthenticatorExtendedV1Session {
       throw ArgumentError.value(account.type, 'account.type');
     }
     final now = timestamp.toUtc();
-    final unixSeconds = now.millisecondsSinceEpoch ~/ 1000;
-    if (unixSeconds < 0) {
+    final unixSeconds =
+        now.microsecondsSinceEpoch ~/ Duration.microsecondsPerSecond;
+    if (now.microsecondsSinceEpoch < 0) {
       throw ArgumentError.value(timestamp, 'timestamp');
     }
     final period = account.periodSeconds!;
@@ -265,10 +272,8 @@ final class AuthenticatorExtendedV1Session {
         isUtc: true,
       );
       final secondsRemaining =
-          ((expiresAt.difference(now).inMilliseconds + 999) ~/ 1000).clamp(
-            0,
-            period,
-          );
+          ((expiresAt.difference(now).inMicroseconds + 999999) ~/ 1000000)
+              .clamp(0, period);
       return AuthenticatorExtendedV1CodeSnapshot(
         accountId: account.id,
         code: code,
@@ -438,7 +443,8 @@ final class AuthenticatorExtendedV1Session {
     String iconKey,
   ) {
     if (metadata.seedByteLength <= 0 ||
-        metadata.seedByteLength > authenticatorExtendedV1MaximumBase32Utf8Bytes ||
+        metadata.seedByteLength >
+            authenticatorExtendedV1MaximumBase32Utf8Bytes ||
         metadata.accountName.isEmpty ||
         (metadata.issuer != null &&
             utf8.encode(metadata.issuer!).length >
@@ -447,8 +453,10 @@ final class AuthenticatorExtendedV1Session {
             authenticatorExtendedV1MaximumAccountNameUtf8Bytes ||
         metadata.digits < authenticatorExtendedV1MinimumDigits ||
         metadata.digits > authenticatorExtendedV1MaximumDigits ||
-        utf8.encode(group).length > authenticatorExtendedV1MaximumGroupUtf8Bytes ||
-        utf8.encode(iconKey).length > authenticatorExtendedV1MaximumIconKeyUtf8Bytes ||
+        utf8.encode(group).length >
+            authenticatorExtendedV1MaximumGroupUtf8Bytes ||
+        utf8.encode(iconKey).length >
+            authenticatorExtendedV1MaximumIconKeyUtf8Bytes ||
         metadata.type == AuthenticatorExtendedV1Type.totp &&
             (metadata.periodSeconds == null ||
                 metadata.periodSeconds! <
@@ -467,11 +475,12 @@ final class AuthenticatorExtendedV1Session {
     }
   }
 
-  int _algorithmId(AuthenticatorExtendedV1Algorithm algorithm) => switch (algorithm) {
-    AuthenticatorExtendedV1Algorithm.sha256 => 0,
-    AuthenticatorExtendedV1Algorithm.sha512 => 1,
-    AuthenticatorExtendedV1Algorithm.sha1 => 2,
-  };
+  int _algorithmId(AuthenticatorExtendedV1Algorithm algorithm) =>
+      switch (algorithm) {
+        AuthenticatorExtendedV1Algorithm.sha256 => 0,
+        AuthenticatorExtendedV1Algorithm.sha512 => 1,
+        AuthenticatorExtendedV1Algorithm.sha1 => 2,
+      };
 
   CryptoNativeHmacAlgorithm _nativeAlgorithm(
     AuthenticatorExtendedV1Algorithm algorithm,
@@ -493,7 +502,9 @@ final class AuthenticatorExtendedV1Session {
 
   void _requireActive() {
     if (_closed) {
-      throw StateError('Extended Authenticator v1 repository session is closed.');
+      throw StateError(
+        'Extended Authenticator v1 repository session is closed.',
+      );
     }
   }
 }

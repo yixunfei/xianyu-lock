@@ -7,6 +7,20 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   _registerRoundTrips();
+  test('rejects an overlapping marker at a cover boundary', () {
+    for (final first in ['A', '🧪', '\u2063']) {
+      for (final suffix in ['\u2060\u2063', '\u2061\u2063']) {
+        expect(
+          () => DenseTextCodec.encode(
+            Uint8List.fromList([42]),
+            DenseTextEncoding.invisible,
+            cover: '$first$suffix!',
+          ),
+          throwsA(isA<DenseTextException>()),
+        );
+      }
+    }
+  });
   _registerMalformedInputs();
   _registerLimits();
 }

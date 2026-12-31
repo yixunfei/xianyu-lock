@@ -113,7 +113,7 @@ abstract interface class AsymmetricPageOperations {
 
   Future<void> asymmetricRetryAccessAuthentication();
 
-  Future<void> asymmetricReloadManagedKeys({String? preferredFingerprint});
+  Future<bool> asymmetricReloadManagedKeys({String? preferredFingerprint});
 
   Future<void> asymmetricImportManagedKeyFromFile();
 

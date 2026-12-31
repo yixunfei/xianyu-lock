@@ -58,8 +58,8 @@ add_subdirectory("runner")
 # Both Windows plugins use the same verified restore tool.
 include(FetchContent)
 FetchContent_Declare(cvt_nuget
-  URL "https://api.nuget.org/v3-flatcontainer/nuget.commandline/8.0.0/nuget.commandline.8.0.0.nupkg"
-  URL_HASH SHA256=1da8385424a46b0d0d680adfbf78340f503f63e881280747362044de86b9d4c8
+  URL "https://api.nuget.org/v3-flatcontainer/nuget.commandline/8.0.1/nuget.commandline.8.0.1.nupkg"
+  URL_HASH SHA256=598efaaf8fcc6b61d1e4de6ffe1ce91789f0e1138e4a2f460a3f7fec24af14fe
   TLS_VERIFY ON
 )
 FetchContent_MakeAvailable(cvt_nuget)

@@ -24,6 +24,7 @@ void main() {
   _registerPartialImportCleanupTest();
   _registerIdentityCaptureTest();
   _registerServiceLifecycleTest();
+  _registerDirectoryDepthTest();
   _registerDirectoryAdmissionTests();
   _registerRelocationConflicts();
   _registerInterruptedRelocation();
@@ -253,6 +254,97 @@ void _registerServiceLifecycleTest() {
       expect(pendingLease.closeCount, 1);
     },
   );
+}
+
+Uint8List _deepTree() {
+  final bytes = Uint8List(128 * veraCryptTestFat32BytesPerSector)
+    ..setAll(0, veraCryptTestSyntheticFat32DataAreaWithFiles())
+    ..[32] = 128;
+  // Clusters 2 through 5 hold the original fixture. Append a depth-63 branch.
+  var parent = veraCryptTestFat32RootCluster;
+  for (var cluster = 6; cluster <= 68; cluster++) {
+    veraCryptTestWriteShortDirEntry(
+      bytes,
+      veraCryptTestClusterToOffset(parent) + 64,
+      'D',
+      '',
+      0x10,
+      cluster,
+      0,
+    );
+    veraCryptTestSetFat32Entry(bytes, cluster, 0x0fffffff);
+    final offset = veraCryptTestClusterToOffset(cluster);
+    veraCryptTestWriteDotDotEntry(bytes, offset, cluster, true);
+    veraCryptTestWriteDotDotEntry(bytes, offset + 32, parent, false);
+    parent = cluster;
+  }
+  const fat =
+      veraCryptTestFat32ReservedSectors * veraCryptTestFat32BytesPerSector;
+  const mirror = fat + veraCryptTestFat32BytesPerSector;
+  bytes.setRange(mirror, mirror + veraCryptTestFat32BytesPerSector, bytes, fat);
+  return bytes;
+}
+
+void _registerDirectoryDepthTest() {
+  test('create and subtree moves cannot make the volume unindexable', () async {
+    final fixture = await _ManagementFixture.create(
+      'depth',
+      dataArea: _deepTree(),
+    );
+    addTearDown(fixture.dispose);
+    fixture.enqueueLease();
+    await fixture.service.run<void>(
+      request: fixture.request,
+      operation: (transaction) async {
+        final leaf = await transaction.createDirectory(
+          parentDirectoryCluster: 68,
+          name: 'LEAF',
+        );
+        await transaction.createDirectory(
+          parentDirectoryCluster: 4,
+          name: 'SUB',
+        );
+        final index = await ToolboxVeraCryptDirectoryIndex.build(
+          volume: transaction.volume,
+        );
+        expect(
+          index.directoryByCluster(leaf.entry!.firstCluster)!.pathSegments,
+          hasLength(64),
+        );
+        final before = sha256.convert(fixture.container);
+        final tooDeep = throwsA(
+          _fatError(ToolboxVeraCryptFat32ErrorCode.directoryTooLarge),
+        );
+        await expectLater(
+          transaction.createDirectory(
+            parentDirectoryCluster: leaf.entry!.firstCluster,
+            name: 'OVER',
+          ),
+          tooDeep,
+        );
+        await expectLater(
+          transaction.moveEntry(
+            entry: index.find(['DOCS'])!,
+            targetDirectoryCluster: 68,
+          ),
+          tooDeep,
+        );
+        expect(sha256.convert(fixture.container), before);
+        expect(await fixture.journalStore.list(), isEmpty);
+      },
+    );
+    fixture.enqueueLease();
+    await fixture.service.run<void>(
+      request: fixture.request,
+      operation: (transaction) async {
+        final reopened = await ToolboxVeraCryptDirectoryIndex.build(
+          volume: transaction.volume,
+        );
+        expect(reopened.find([...List.filled(63, 'D'), 'LEAF']), isNotNull);
+        expect(reopened.find(['DOCS', 'SUB']), isNotNull);
+      },
+    );
+  });
 }
 
 void _registerDirectoryAdmissionTests() {
@@ -869,7 +961,10 @@ final class _ManagementFixture {
   final List<ToolboxVeraCryptUnlockedSession> sessions =
       <ToolboxVeraCryptUnlockedSession>[];
 
-  static Future<_ManagementFixture> create(String password) async {
+  static Future<_ManagementFixture> create(
+    String password, {
+    Uint8List? dataArea,
+  }) async {
     final root = await Directory.systemTemp.createTemp('cvt-vc-management-');
     final sourceRoot = Directory(
       '${root.path}${Platform.pathSeparator}sources',
@@ -883,7 +978,8 @@ final class _ManagementFixture {
     final container = cryptoService.buildSyntheticAesXtsContainerForTesting(
       credential: credential,
       kdf: ToolboxVeraCryptKdf.pbkdf2Sha512,
-      plaintextDataArea: veraCryptTestSyntheticFat32DataAreaWithFiles(),
+      plaintextDataArea:
+          dataArea ?? veraCryptTestSyntheticFat32DataAreaWithFiles(),
       pim: 1,
     );
     return _ManagementFixture(

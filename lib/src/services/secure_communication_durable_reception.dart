@@ -187,6 +187,8 @@ final class SecureCommunicationDurableReception {
   Future<void> _write(SecureCommunicationInboxRecord record) async {
     try {
       await _store.write(record).timeout(storageBudget);
+    } on InboxAlreadyProcessed {
+      throw CommunicationOperationIssue.inboxAlreadyProcessed;
     } on SecureCommunicationInboxCapacityException {
       throw CommunicationOperationIssue.inboxCapacity;
     } on Object {

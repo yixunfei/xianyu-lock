@@ -71,7 +71,8 @@ mixin ShamirPageClipboard<TConfig extends ShamirPageConfig>
                     dialogContext,
                     'toolbox.crypto.password_vault.copy_password_risk_body',
                     params: <String, Object?>{
-                      'seconds': sensitiveClipboardClearSeconds.toString(),
+                      'seconds': shamirClipboardClearer.effectiveTtl.inSeconds
+                          .toString(),
                     },
                   ),
                 ),
@@ -141,7 +142,7 @@ mixin ShamirPageClipboard<TConfig extends ShamirPageConfig>
             context,
             'toolbox.crypto.common.sensitive_clipboard_copied',
             params: <String, Object?>{
-              'seconds': sensitiveClipboardClearSeconds.toString(),
+              'seconds': shamirClipboardClearer.lastCopySeconds.toString(),
             },
           ),
         ),

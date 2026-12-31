@@ -8,6 +8,7 @@ import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native_sh
     as crypto;
 import 'package:path/path.dart' as path;
 
+import '../../../core/io/publish_new_file.dart';
 import '../../../core/security/sensitive_bytes.dart';
 import '../domain/asymmetric_key_repository_models.dart';
 import 'asymmetric_key_repository_lock.dart';
@@ -19,6 +20,7 @@ final class AsymmetricKeyRepositoryFileIo {
     required this.directoryProvider,
     required this.repositoryDirectoryName,
     this.beforePendingOpenForTesting,
+    this.afterBackupForTesting,
     this.afterReplaceCommitForTesting,
     this.afterExclusiveCommitForTesting,
   });
@@ -26,6 +28,7 @@ final class AsymmetricKeyRepositoryFileIo {
   final Future<Directory> Function() directoryProvider;
   final String repositoryDirectoryName;
   final FutureOr<void> Function(File pending)? beforePendingOpenForTesting;
+  final Future<void> Function(File target)? afterBackupForTesting;
   final FutureOr<void> Function(File target)? afterReplaceCommitForTesting;
   final FutureOr<void> Function(File target)? afterExclusiveCommitForTesting;
   final math.Random _secureRandom = CryptoNativeRandom();
@@ -46,7 +49,7 @@ final class AsymmetricKeyRepositoryFileIo {
     );
     if (targetType == FileSystemEntityType.notFound &&
         backupType == FileSystemEntityType.file) {
-      await backup.rename(target.path);
+      publishNewFile(backup, target);
       return;
     }
     if (targetType != FileSystemEntityType.notFound &&
@@ -63,7 +66,7 @@ final class AsymmetricKeyRepositoryFileIo {
     }
   }
 
-  Future<void> writePemIfAbsent(
+  Future<bool> writePemIfAbsent(
     File file,
     Uint8List bytes, {
     required String expectedDigest,
@@ -78,7 +81,7 @@ final class AsymmetricKeyRepositoryFileIo {
             'Managed public key conflicts with existing data.',
           );
         }
-        return;
+        return false;
       } finally {
         _wipe(existing);
       }
@@ -89,6 +92,7 @@ final class AsymmetricKeyRepositoryFileIo {
       );
     }
     await _writeExclusive(file, bytes);
+    return true;
   }
 
   Future<void> replaceFile(File file, Uint8List bytes) async {
@@ -106,13 +110,14 @@ final class AsymmetricKeyRepositoryFileIo {
         followLinks: false,
       );
       if (targetType == FileSystemEntityType.file) {
-        await file.rename(backup.path);
+        publishNewFile(file, backup);
+        if (afterBackupForTesting != null) await afterBackupForTesting!(file);
       } else if (targetType != FileSystemEntityType.notFound) {
         throw const ToolboxAsymmetricKeyRepositoryException(
           'Managed key path is unsafe.',
         );
       }
-      await pending.rename(file.path);
+      publishNewFile(pending, file);
       replacementCommitted = true;
       await Future<void>.sync(() => afterReplaceCommitForTesting?.call(file));
       await _verifyPersistedBytes(file, bytes);
@@ -319,7 +324,7 @@ final class AsymmetricKeyRepositoryFileIo {
       await pending.create(exclusive: true);
       await _writePendingBytes(pending, bytes);
       await _verifyPersistedBytes(pending, bytes);
-      await pending.rename(file.path);
+      publishNewFile(pending, file);
       committed = true;
       await Future<void>.sync(() => afterExclusiveCommitForTesting?.call(file));
       await _verifyPersistedBytes(file, bytes);

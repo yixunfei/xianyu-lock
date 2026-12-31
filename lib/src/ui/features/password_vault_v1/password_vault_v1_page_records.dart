@@ -56,7 +56,8 @@ mixin PasswordVaultV1PageRecords<TWidget extends StatefulWidget>
     if (session == null) {
       return false;
     }
-    final confirmed = await showDialog<bool>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final dialog = DialogRoute<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(
@@ -88,7 +89,25 @@ mixin PasswordVaultV1PageRecords<TWidget extends StatefulWidget>
         ],
       ),
     );
-    if (confirmed != true || !identical(passwordVaultV1Session, session)) {
+    void dismissOnLock() {
+      if (passwordVaultV1SessionActiveNotifier.value) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (dialog.isActive) dialog.navigator?.removeRoute(dialog);
+      });
+      WidgetsBinding.instance.scheduleFrame();
+    }
+
+    passwordVaultV1SessionActiveNotifier.addListener(dismissOnLock);
+    final bool? confirmed;
+    try {
+      confirmed = await navigator.push(dialog);
+    } finally {
+      passwordVaultV1SessionActiveNotifier.removeListener(dismissOnLock);
+    }
+    if (!mounted ||
+        confirmed != true ||
+        !passwordVaultV1SessionActiveNotifier.value ||
+        !identical(passwordVaultV1Session, session)) {
       return false;
     }
     if (!await passwordVaultV1AuthorizeRollbackAction(write: true)) {

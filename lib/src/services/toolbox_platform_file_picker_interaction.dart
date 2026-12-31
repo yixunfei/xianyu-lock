@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 
+import 'picker_cache_copy.dart';
 import 'toolbox_picker_interaction.dart';
 
 /// A picker whose selected [PlatformFile] is retained by the caller rather
@@ -90,7 +91,7 @@ Future<T?> runPurposeBoundPlatformFilePicker<T>({
 
   final selected = outcome is _PlatformFilePickerValue ? outcome.file : null;
   if (!interactionCoordinator.markPickerReturned(interaction)) {
-    if (selected != null) _wipePlatformFileBytes(selected);
+    if (selected != null) await _discardPlatformFile(selected);
     return null;
   }
   final adoptable = await interactionCoordinator.waitUntilAdoptable(
@@ -99,7 +100,7 @@ Future<T?> runPurposeBoundPlatformFilePicker<T>({
   );
   if (!adoptable ||
       !interactionCoordinator.beginProviderMaterialization(interaction)) {
-    if (selected != null) _wipePlatformFileBytes(selected);
+    if (selected != null) await _discardPlatformFile(selected);
     return null;
   }
 
@@ -113,7 +114,12 @@ Future<T?> runPurposeBoundPlatformFilePicker<T>({
   }
   T? materialized;
   try {
-    materialized = await Future<T?>.sync(() => materialize(selected));
+    try {
+      materialized = await Future<T?>.sync(() => materialize(selected));
+    } finally {
+      final copy = takePickerCacheCopy(selected);
+      if (copy != null) await copy.dispose();
+    }
     if (!interactionCoordinator.complete(interaction)) {
       final stale = materialized;
       materialized = null;
@@ -182,12 +188,17 @@ Future<_PlatformFilePickerOutcome> _waitForOutcome({
 
 void _discardLateResult(Future<PlatformFile?> pickerFuture) {
   unawaited(
-    pickerFuture.then<void>((file) {
+    pickerFuture.then<void>((file) async {
       if (file != null) {
-        _wipePlatformFileBytes(file);
+        await _discardPlatformFile(file);
       }
     }, onError: (Object _, StackTrace _) {}),
   );
+}
+
+Future<void> _discardPlatformFile(PlatformFile file) async {
+  _wipePlatformFileBytes(file);
+  await takePickerCacheCopy(file)?.dispose();
 }
 
 void _wipePlatformFileBytes(PlatformFile file) {

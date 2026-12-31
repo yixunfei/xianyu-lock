@@ -139,6 +139,12 @@ void _registerExportNameLimits() {
       '${'文' * 83}ab.bin',
     );
     expect(sanitizeCryptoFallbackFileName('.hidden'), '_hidden');
+    expect(sanitizeCryptoFallbackFileName('CON.tar.gz'), '_CON.tar.gz');
+    expect(sanitizeCryptoFallbackFileName('lPt2 .tar.gz'), '_lPt2 .tar.gz');
+    expect(
+      sanitizeCryptoFallbackFileName('${'文' * 71}.bin', maxBytes: 214),
+      '${'文' * 70}.bin',
+    );
     expect(
       sanitizeCryptoFallbackFileName('name.cvt-pending'),
       'name_cvt-pending',
@@ -181,6 +187,42 @@ void _registerExportNameLimits() {
 }
 
 void _registerFileExportRollback() {
+  for (final edit in [
+    [7, 8, 9],
+    [7, 8, 9, 10],
+  ]) {
+    test(
+      'file export keeps concurrent edit of length ${edit.length}',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('cvt-edit-');
+        addTearDown(() => dir.delete(recursive: true));
+        final source = await File('${dir.path}/src').writeAsBytes([1, 2, 3]);
+        final target = await File('${dir.path}/dst').writeAsBytes([4, 5, 6]);
+        var edited = false;
+        await expectLater(
+          persistCryptoFileAfterTypedSaveSelection(
+            pickedPath: target.path,
+            fallbackRequired: false,
+            sourcePath: source.path,
+            fallbackSegments: const [],
+            fallbackFileName: 'dst',
+            maximumBytes: 64,
+            cancellationCheckpoint: () {
+              if (!edited &&
+                  dir.listSync().any((e) => e.path.contains('.pending.'))) {
+                target.writeAsBytesSync(edit);
+                edited = true;
+              }
+            },
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(edited, isTrue);
+        expect(await target.readAsBytes(), edit);
+      },
+    );
+  }
+
   for (final occupied in [false, true]) {
     test(
       'cancelled file replacement preserves the original, destination occupied: $occupied',

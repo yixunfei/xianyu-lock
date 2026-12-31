@@ -33,6 +33,23 @@ void main() {
       await sandbox.delete(recursive: true);
     }
   });
+  test(
+    'concurrent callers share a renewed lease after cache eviction',
+    () async {
+      final old = await fileCryptoTempSession();
+      await old.dispose();
+      final leases = await Future.wait([
+        fileCryptoTempSession(),
+        fileCryptoTempSession(),
+      ]);
+      expect(leases.first, same(leases.last));
+      expect(leases.first.directory.path, isNot(old.directory.path));
+      expect(
+        await File(await leases.first.newOpaqueTarget()).parent.exists(),
+        isTrue,
+      );
+    },
+  );
   _registerMainPart1();
   _registerMainPart2();
 }

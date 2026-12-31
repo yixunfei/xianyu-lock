@@ -19,7 +19,8 @@ final class AuthenticatorExtendedV1WorkspaceAdapter
     required AuthenticatorExtendedV1Store store,
     required File file,
     ToolboxAuthenticatorRepositoryFileVersion? version,
-  }) => AuthenticatorExtendedV1WorkspaceAdapter._(session, store, file, version);
+  }) =>
+      AuthenticatorExtendedV1WorkspaceAdapter._(session, store, file, version);
 
   AuthenticatorExtendedV1WorkspaceAdapter._(
     this._session,
@@ -37,7 +38,8 @@ final class AuthenticatorExtendedV1WorkspaceAdapter
   bool get isClosed => _session.isClosed;
 
   @override
-  AuthenticatorExtendedV1TrustState get trust => AuthenticatorExtendedV1TrustState.trusted;
+  AuthenticatorExtendedV1TrustState get trust =>
+      AuthenticatorExtendedV1TrustState.trusted;
 
   @override
   List<AuthenticatorExtendedV1Account> get accounts => _session.accounts();
@@ -95,13 +97,14 @@ final class AuthenticatorExtendedV1WorkspaceAdapter
     required DateTime nowUtc,
   }) async => _session.consumeHotpCode(account, timestamp: nowUtc);
 
-  Future<bool> findDuplicate(AuthenticatorExtendedV1ImportMetadata metadata) async =>
-      accounts.any(
-        (account) =>
-            account.accountName == metadata.accountName &&
-            account.issuer == metadata.issuer &&
-            account.type == metadata.type,
-      );
+  Future<bool> findDuplicate(
+    AuthenticatorExtendedV1ImportMetadata metadata,
+  ) async => accounts.any(
+    (account) =>
+        account.accountName == metadata.accountName &&
+        account.issuer == metadata.issuer &&
+        account.type == metadata.type,
+  );
 
   Future<void> persist() async {
     final bytes = _session.serializeEncryptedContainer();

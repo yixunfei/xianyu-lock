@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+from contextlib import closing
 import ssl
 import subprocess
 import sys
@@ -24,12 +25,12 @@ def _context(certificate: Path) -> ssl.SSLContext:
 
 
 def _status(host: str, port: int, context: ssl.SSLContext, path: str) -> int:
-    connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("GET", path)
-    response = connection.getresponse()
-    response.read()
-    connection.close()
-    return response.status
+    with closing(http.client.HTTPSConnection(host, port, context=context, timeout=5)) as connection:
+        connection.request("GET", path)
+        with closing(connection.getresponse()) as response:
+            if response.read(1):
+                raise RuntimeError(f"Unexpected status body (HTTP {response.status})")
+            return response.status
 
 
 def _ciphertext_lifecycle(host: str, port: int, context: ssl.SSLContext, store: Path) -> None:
@@ -43,25 +44,16 @@ def _ciphertext_lifecycle(host: str, port: int, context: ssl.SSLContext, store: 
         route = route_file.read_text(encoding="ascii").strip()
     finally:
         route_file.unlink(missing_ok=True)
-    connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("PUT", f"/v1/objects/{route}", body=b"smoke-ok",
-                       headers={"Content-Type": "application/octet-stream", "If-None-Match": "*"})
-    put = connection.getresponse()
-    put.read()
-    assert put.status == 201, f"unexpected PUT status {put.status}"
-    connection.close()
-    connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("GET", f"/v1/objects/{route}")
-    get = connection.getresponse()
-    body = get.read()
-    assert get.status == 200 and body == b"smoke-ok", f"unexpected GET {get.status} {body!r}"
-    connection.close()
-    connection = http.client.HTTPSConnection(host, port, context=context, timeout=5)
-    connection.request("DELETE", f"/v1/objects/{route}")
-    delete = connection.getresponse()
-    delete.read()
-    assert delete.status == 204, f"unexpected DELETE status {delete.status}"
-    connection.close()
+    for method, expected, expected_body in (("PUT", 201, b""), ("GET", 200, b"smoke-ok"), ("DELETE", 204, b"")):
+        with closing(http.client.HTTPSConnection(host, port, context=context, timeout=5)) as connection:
+            options = {} if method != "PUT" else {
+                "body": b"smoke-ok",
+                "headers": {"Content-Type": "application/octet-stream", "If-None-Match": "*"},
+            }
+            connection.request(method, f"/v1/objects/{route}", **options)
+            with closing(connection.getresponse()) as response:
+                if response.status != expected or response.read(len(expected_body) + 1) != expected_body:
+                    raise RuntimeError(f"Unexpected {method} response (HTTP {response.status})")
 
 
 def main() -> None:
@@ -77,10 +69,10 @@ def main() -> None:
 
     context = _context(args.certificate)
     rendezvous = _status(args.host, args.rendezvous_port, context, "/v1/status")
-    assert rendezvous == 204, f"rendezvous status {rendezvous}"
     ciphertext = _status(args.host, args.ciphertext_port, context, "/v1/status")
-    assert ciphertext == 204, f"ciphertext status {ciphertext}"
-    print(f"status: rendezvous=204 ciphertext=204 (TLS {context.minimum_version.name} pinned)")
+    if rendezvous != 204 or ciphertext != 204:
+        raise RuntimeError(f"status: rendezvous={rendezvous} ciphertext={ciphertext}")
+    print(f"status: rendezvous={rendezvous} ciphertext={ciphertext} (TLS {context.minimum_version.name} pinned)")
     if args.ciphertext_store is not None:
         _ciphertext_lifecycle(args.host, args.ciphertext_port, context, args.ciphertext_store)
         print("ciphertext lifecycle: provision/PUT/GET/DELETE passed")

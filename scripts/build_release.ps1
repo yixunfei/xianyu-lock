@@ -40,15 +40,8 @@ function Assert-Platform {
 function Build-Args {
   param([string[]]$Base)
 
-  $args = @($Base)
-  if ($BuildName.Trim().Length -gt 0) {
-    $args += "--build-name=$($BuildName.Trim())"
-  }
-  if ($BuildNumber.Trim().Length -gt 0) {
-    $args += "--build-number=$($BuildNumber.Trim())"
-  }
-  $args += $FlutterArgs
-  return $args
+  $version = Resolve-CvtBuildVersion -ProjectRoot $root -BuildName $BuildName -BuildNumber $BuildNumber -FlutterArgs $FlutterArgs
+  return @($Base) + @(Get-CvtVersionedFlutterArgs -Version $version -FlutterArgs $FlutterArgs)
 }
 
 function Invoke-FlutterChecked {

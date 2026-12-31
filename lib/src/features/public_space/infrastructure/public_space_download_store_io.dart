@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import 'public_space_digest_sink.dart';
+import '../../../core/io/selected_file_commit.dart';
 import '../../../core/io/publish_new_file.dart';
 
 import 'package:path/path.dart' as path;
@@ -92,10 +93,10 @@ final class ToolboxPublicSpaceDownloadStore {
   }) async {
     cancellationToken.throwIfCancelled();
     final source = File(download.path).absolute;
-    await _validateSource(source, download.sizeBytes);
+
     final File target;
     if (requiresExplicitSavePath) {
-      target = await _selectedTarget(selectedPath);
+      target = _selectedTarget(selectedPath);
       await _copyAtomically(
         source: source,
         expectedBytes: download.sizeBytes,
@@ -104,6 +105,7 @@ final class ToolboxPublicSpaceDownloadStore {
         cancellationToken: cancellationToken,
       );
     } else {
+      await _validateSource(source, download.sizeBytes);
       final directory = await _mobileDirectory(cancellationToken);
       target = await _copyToUniqueMobileTarget(
         source: source,
@@ -126,14 +128,12 @@ final class ToolboxPublicSpaceDownloadStore {
       requireExplicitSavePathOverride ??
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
-  Future<File> _selectedTarget(String? selectedPath) async {
-    final raw = selectedPath?.trim() ?? '';
+  File _selectedTarget(String? selectedPath) {
+    final raw = selectedPath ?? '';
     if (raw.isEmpty || raw.length > 32768 || !path.isAbsolute(raw)) {
       throw _storageFailure('The selected save path is invalid.');
     }
-    final target = File(path.normalize(raw)).absolute;
-    await _validateTarget(target);
-    return target;
+    return File(path.normalize(raw)).absolute;
   }
 
   Future<Directory> _mobileDirectory(
@@ -201,9 +201,18 @@ final class ToolboxPublicSpaceDownloadStore {
     required ToolboxPublicShareCancellationToken cancellationToken,
   }) async {
     final token = ToolboxPublicShareFileNames.randomOpaqueToken();
-    final pending = File('${target.path}.$token.pending');
-    final existed = await target.exists();
-    final original = existed ? await target.stat() : null;
+    final pending = File(path.join(target.parent.path, '.cvt-$token.pending'));
+    final SelectedFileCommit selection;
+    try {
+      selection = await SelectedFileCommit.capture(
+        target,
+        checkpoint: cancellationToken.throwIfCancelled,
+      );
+    } on FileSystemException {
+      throw _storageFailure('The selected file cannot be inspected safely.');
+    }
+    await _validateTarget(target);
+    await _validateSource(source, expectedBytes);
     await pending.create(exclusive: true);
     try {
       await _copyExact(
@@ -215,19 +224,13 @@ final class ToolboxPublicSpaceDownloadStore {
       );
       await _validateTarget(target);
       cancellationToken.throwIfCancelled();
-      if (original == null) {
-        publishNewFile(pending, target);
-      } else {
-        final current = await target.stat();
-        if (current.type != FileSystemEntityType.file ||
-            current.changed != original.changed ||
-            current.modified != original.modified ||
-            current.size != original.size) {
-          throw _storageFailure('The selected file changed during export.');
-        }
-        cancellationToken.throwIfCancelled();
-        await pending.rename(target.path);
-      }
+      await selection.publish(
+        pending,
+        File(path.join(target.parent.path, '.cvt.backup.$token')),
+        checkpoint: cancellationToken.throwIfCancelled,
+      );
+    } on PathExistsException {
+      throw _storageFailure('The selected file changed during export.');
     } finally {
       await _deleteFileBestEffort(pending);
     }

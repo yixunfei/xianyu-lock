@@ -168,7 +168,10 @@ void _profileUseTests() {
     expect(find.text('Reveal securely'), findsNothing);
     await _tapText(tester, 'I accept the risk and will skip backup');
     expect(find.text('Reveal securely'), findsNWidgets(5));
-    expect(find.textContaining('cleared on focus loss'), findsNWidgets(5));
+    expect(
+      find.textContaining('try to clear after 30 s or on focus loss'),
+      findsNWidgets(5),
+    );
     final field = find.byKey(const ValueKey('derivation_revision'));
     await tester.ensureVisible(field);
     await tester.enterText(field, '2');

@@ -89,6 +89,8 @@ mixin VeraCryptPageSensitiveLifecycle<TConfig extends VeraCryptPageConfig>
 
   @override
   void veraCryptCancelSavePickerInteraction() {
+    veraCryptCancelProviderExport?.call();
+    veraCryptCancelProviderExport = null;
     veraCryptSaveOperationEpoch += 1;
     veraCryptSavePickerCoordinator.reset();
   }

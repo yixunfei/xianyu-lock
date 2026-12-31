@@ -29,7 +29,7 @@ mixin HmacPageConfigPresentation<TConfig extends HmacPageConfig>
                 'toolbox.crypto.hmac.secret_helper',
               ),
             ),
-            onChanged: (_) => setState(() => hmacResult = null),
+            onChanged: (_) => hmacClearResult(),
           ),
         ),
       ],
@@ -72,6 +72,8 @@ mixin HmacPageConfigPresentation<TConfig extends HmacPageConfig>
                   setState(() {
                     hmacAlgorithm = value;
                     hmacResult = null;
+                    hmacError = null;
+                    hmacStatusMessage = null;
                   });
                 },
         ),

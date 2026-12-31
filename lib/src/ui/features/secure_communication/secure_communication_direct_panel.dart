@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../features/secure_communication/application/communication_direct_ports.dart';
+import '../../../features/secure_communication/application/communication_operation_result.dart';
 import '../../../features/secure_communication/application/durable_job_ports.dart';
 import '../../../features/secure_communication/application/durable_job_runner.dart';
 import '../../../features/secure_communication/application/communication_rendezvous_configuration.dart';
@@ -86,9 +87,17 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
   bool _noticeError = false;
   bool _relaySuggested = false;
   bool _busy = false;
+  bool _receiveHandoff = false;
+  bool _unbindOnResume = false;
   int _ownership = 0;
   bool _foreground = true;
   int _remaining = 0;
+  final _openClock = Stopwatch();
+  bool get _accepting =>
+      _endpoint != null &&
+      _remaining > 0 &&
+      _openClock.elapsed < const Duration(seconds: 120);
+  bool get _canVerifyPeer => _accepting && _pending == null && _adapter == null;
   Timer? _timer;
   Future<bool>? _bindingClear;
   CommunicationRendezvousController? _rendezvous;
@@ -114,13 +123,35 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     });
   }
 
-  Future<void> _copySensitive(String text) async {
+  void _roomCleared(CommunicationRendezvousPort port) {
+    if (!mounted || !identical(_rendezvous?.port, port)) return;
+    _rendezvousCredentials.clear();
+    setState(() {
+      if (_accepting) {
+        _notice = null;
+        _noticeError = false;
+      }
+    });
+  }
+
+  Future<void> _copySensitive(
+    String text, {
+    CommunicationRendezvousController? room,
+  }) async {
+    bool valid() =>
+        _ready &&
+        _accepting &&
+        (room == null
+            ? _endpoint?.connectionCode == text
+            : identical(_rendezvous, room) &&
+                  room.peerCredentials?.encode() == text);
+    if (!valid()) return;
     final token = _ownership;
     await _clipboard.copyWithConsent(
       context: context,
       text: text,
       contentClass: ToolboxClipboardContentClass.credential,
-      isCurrent: () => _current(token),
+      isCurrent: () => _current(token) && valid(),
     );
   }
 
@@ -137,7 +168,18 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) _reset();
+    if (!_foreground) {
+      // Close immediately. The parent may already be suspending the channel,
+      // or keeping it alive for a system picker. Neither can bind while idle.
+      _unbindOnResume |= _adapter != null;
+      _reset(notify: false);
+      return;
+    }
+    if (_unbindOnResume) {
+      _unbindOnResume = false;
+      _trackBindingClear(widget.onConfigured);
+    }
+    setState(() {});
   }
 
   bool _current(int token) =>
@@ -169,7 +211,8 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     try {
       await widget.run(() async {
         try {
-          if (_current(token)) await action();
+          if (!_current(token)) throw CommunicationOperationIssue.cancelled;
+          await action();
         } on Object catch (error) {
           _showOperationFailure(token, error);
           rethrow;
@@ -178,18 +221,25 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     } on Object catch (error) {
       _showOperationFailure(token, error);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && token == _ownership) setState(() => _busy = false);
     }
   }
 
   Future<void> _open() => _run(() async {
-    await _awaitBindingClear();
-    if (_endpoint != null) {
-      throw StateError('Close the existing direct endpoint first.');
-    }
     final token = _ownership;
     final admission = widget.admission!;
     final generation = Uint8List.fromList(widget.generation!);
+    // enabled gates the initial tap. The parent disables all controls while
+    // revalidating this very operation, even if the same session is valid.
+    bool current() =>
+        _current(token) &&
+        identical(widget.admission, admission) &&
+        listEquals(widget.generation, generation);
+    await _awaitBindingClear();
+    if (!current()) throw CommunicationOperationIssue.cancelled;
+    if (_endpoint != null) {
+      throw StateError('Close the existing direct endpoint first.');
+    }
     final endpoint = await widget.factory(
       CommunicationDirectConfiguration(
         admission: admission,
@@ -206,29 +256,26 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
             : const [],
       ),
     );
-    if (!_current(token) ||
-        !identical(widget.admission, admission) ||
-        !listEquals(widget.generation, generation)) {
+    if (!current()) {
       endpoint.close();
-      return;
+      throw CommunicationOperationIssue.cancelled;
     }
     _endpoint = endpoint;
+    _openClock
+      ..reset()
+      ..start();
     _remaining = 120;
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return;
-      if (_remaining <= 1) {
-        _timer?.cancel();
-        setState(() => _remaining = 0);
-        _showNotice(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.direct_panel.new_connections_are_closed_authenticated_transfers_may_finish',
-          ),
-        );
-        _timer = Timer(const Duration(minutes: 30), _reset);
+      final elapsed = timer.tick > _openClock.elapsed.inSeconds
+          ? timer.tick
+          : _openClock.elapsed.inSeconds;
+      if (elapsed >= 120) {
+        _expireEndpoint();
         return;
       }
-      setState(() => _remaining--);
+      setState(() => _remaining = 120 - elapsed);
     });
     _showNotice(
       _i18n.t(
@@ -236,6 +283,18 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
       ),
     );
   });
+
+  void _expireEndpoint() {
+    if (_remaining == 0) return;
+    _timer?.cancel();
+    _remaining = 0;
+    _showNotice(
+      _i18n.t(
+        'toolbox.crypto.secure_communication.direct_panel.new_connections_are_closed_authenticated_transfers_may_finish',
+      ),
+    );
+    _timer = Timer(const Duration(minutes: 30), _reset);
+  }
 
   Future<void> _configure() => _run(() => _configurePeer(_peer.text.trim()));
 
@@ -249,40 +308,62 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
   }
 
   Future<void> _configurePeer(String peer) async {
+    if (!_canVerifyPeer) throw CommunicationOperationIssue.cancelled;
+    if (peer.isEmpty) throw const FormatException('Missing peer offer.');
     final endpoint = _endpoint!;
     final token = _ownership;
     final configure = widget.onConfigured;
     SecureDirectQuicTransportAdapter? adapter;
     var peerVerified = false;
+    bool current() => _current(token) && identical(endpoint, _endpoint);
+    void checkWindow() {
+      if (!current()) throw CommunicationOperationIssue.cancelled;
+      if (!_accepting) {
+        _expireEndpoint();
+        throw CommunicationOperationIssue.transportUnavailable;
+      }
+    }
+
     try {
       adapter = await SecureDirectQuicTransportAdapter.verified(
         endpoint: endpoint,
         peerCode: peer,
       );
+      checkWindow();
       peerVerified = true;
       await endpoint.probePeer(peer);
-      if (!_current(token) || !identical(endpoint, _endpoint)) {
-        await adapter.close();
-        return;
+      checkWindow();
+      final status = await endpoint.status();
+      checkWindow();
+      if (status.remaining <= Duration.zero) {
+        _expireEndpoint();
+        throw CommunicationOperationIssue.transportUnavailable;
       }
       await configure(adapter);
-      if (!_current(token) || !identical(endpoint, _endpoint)) {
+      if (!current()) {
         // The callback may have installed this adapter before the activity
         // token changed. Revoke that binding before releasing the adapter so
         // the channel session cannot retain a closed direct route.
         await _clearBinding(configure);
-        await adapter.close();
-        return;
+        throw CommunicationOperationIssue.cancelled;
       }
       _adapter = adapter;
+      checkWindow();
       _showNotice(
         _i18n.t(
           'toolbox.crypto.secure_communication.direct_panel.peer_signature_and_session_verified_quic_is_reachable',
         ),
       );
-    } on Object {
+    } on Object catch (error) {
+      // The adapter shares the receive endpoint. Expiry alone must not close
+      // it: queued messages and authenticated transfers can still drain.
+      if (error == CommunicationOperationIssue.transportUnavailable &&
+          current() &&
+          !_accepting) {
+        rethrow;
+      }
       await adapter?.close();
-      if (_current(token) && identical(endpoint, _endpoint)) {
+      if (current()) {
         // Await the channel callback: replacing/closing a direct route must
         // complete before the operation reports failure.
         _reset(notify: false);
@@ -322,54 +403,14 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
     if (mounted && identical(_rendezvous, controller)) setState(() {});
   }
 
-  Future<void> _closeRequested() async {
-    final token = _ownership;
-    if (_adapter?.sending == true) {
-      final close = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(
-            _i18n.t(
-              'toolbox.crypto.secure_communication.direct_panel.interrupt_the_active_transfer',
-            ),
-          ),
-          content: Text(
-            _i18n.t(
-              'toolbox.crypto.secure_communication.direct_panel.closing_interrupts_the_transfer_and_its_outcome_may',
-            ),
-          ),
-          actions: [
-            TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(
-                _i18n.t(
-                  'toolbox.crypto.secure_communication.direct_panel.keep_transferring',
-                ),
-              ),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.error,
-                foregroundColor: Theme.of(context).colorScheme.onError,
-              ),
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(
-                _i18n.t(
-                  'toolbox.crypto.secure_communication.direct_panel.close_endpoint',
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-      if (close != true || !mounted || token != _ownership) return;
-    }
-    _reset();
-  }
+  void _setReceiveHandoff(bool active) =>
+      setState(() => _receiveHandoff = active);
 
   void _reset({bool notify = true}) {
     _ownership++;
+    _busy = false;
+    _receiveHandoff = false;
+    _openClock.stop();
     _timer?.cancel();
     _timer = null;
     _endpoint?.close();
@@ -482,7 +523,9 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
             ),
           ),
           OutlinedButton(
-            onPressed: _endpoint != null || _busy ? _closeRequested : null,
+            onPressed: !_receiveHandoff && (_endpoint != null || _busy)
+                ? _closeRequested
+                : null,
             child: Text(
               _i18n.t(
                 'toolbox.crypto.secure_communication.direct_panel.close_endpoint_23',
@@ -516,28 +559,91 @@ class _DirectPanelState extends State<SecureCommunicationDirectPanel>
   );
 }
 
-/// Exchanges signed offers through the configured rendezvous service.
 extension _DirectReception on _DirectPanelState {
+  Future<void> _closeRequested() async {
+    // The native queue may have popped an item before take() returns to Dart.
+    // Also guard a click delivered before the disabled button is rebuilt.
+    if (_receiveHandoff) return;
+    final token = _ownership;
+    final pending = _pending;
+    if (pending != null) {
+      final discard = await confirmDiscardPendingCiphertext(context);
+      if (discard != true ||
+          !mounted ||
+          token != _ownership ||
+          !identical(pending, _pending)) {
+        return;
+      }
+    }
+    if (_adapter?.sending == true) {
+      final close = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            _i18n.t(
+              'toolbox.crypto.secure_communication.direct_panel.interrupt_the_active_transfer',
+            ),
+          ),
+          content: Text(
+            _i18n.t(
+              'toolbox.crypto.secure_communication.direct_panel.closing_interrupts_the_transfer_and_its_outcome_may',
+            ),
+          ),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(
+                _i18n.t(
+                  'toolbox.crypto.secure_communication.direct_panel.keep_transferring',
+                ),
+              ),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(
+                _i18n.t(
+                  'toolbox.crypto.secure_communication.direct_panel.close_endpoint',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (close != true || !mounted || token != _ownership) return;
+    }
+    if (!_receiveHandoff && identical(pending, _pending)) _reset();
+  }
+
   Future<void> _receive() => _run(() async {
     final endpoint = _endpoint!;
     final token = _ownership;
     var artifact = _pending;
     if (artifact == null) {
-      final bytes = await endpoint.take();
-      if (!_current(token) || !identical(endpoint, _endpoint)) return;
-      if (bytes == null) {
-        _showNotice(
-          _i18n.t(
-            'toolbox.crypto.secure_communication.direct_panel.no_ciphertext_is_queued',
-          ),
-        );
-        return;
+      _setReceiveHandoff(true);
+      try {
+        final bytes = await endpoint.take();
+        if (!_current(token) || !identical(endpoint, _endpoint)) return;
+        if (bytes == null) {
+          _showNotice(
+            _i18n.t(
+              'toolbox.crypto.secure_communication.direct_panel.no_ciphertext_is_queued',
+            ),
+          );
+          return;
+        }
+        artifact = SecureCommunicationArtifact.decode(bytes);
+        if (!listEquals(artifact.generation, widget.generation)) {
+          throw const FormatException('Session mismatch.');
+        }
+        _pending = artifact;
+      } finally {
+        if (mounted && token == _ownership) _setReceiveHandoff(false);
       }
-      artifact = SecureCommunicationArtifact.decode(bytes);
-      if (!listEquals(artifact.generation, widget.generation)) {
-        throw const FormatException('Session mismatch.');
-      }
-      _pending = artifact;
     }
     await widget.prepareReceive(artifact);
     if (!_current(token) || !identical(_pending, artifact)) return;
@@ -546,7 +652,9 @@ extension _DirectReception on _DirectPanelState {
         if (!_current(token) || !identical(_pending, artifact)) {
           throw StateError('Direct session changed.');
         }
-        // An uncertain dispatch belongs to the durable recovery workflow.
+        // Keep manual close blocked until we know whether an uncommitted
+        // dispatch must return this copy to the local retry queue.
+        _setReceiveHandoff(true);
         _pending = null;
       });
     } on SecureCommunicationDurableJobFailure catch (failure) {
@@ -558,6 +666,10 @@ extension _DirectReception on _DirectPanelState {
         _pending = artifact;
       }
       rethrow;
+    } finally {
+      if (mounted && token == _ownership && _receiveHandoff) {
+        _setReceiveHandoff(false);
+      }
     }
     if (_current(token)) {
       _pending = null;
@@ -572,6 +684,7 @@ extension _DirectReception on _DirectPanelState {
 
 extension _DirectRendezvousOperations on _DirectPanelState {
   Future<void> _createRendezvousRoom() => _run(() async {
+    if (!_accepting) return;
     final token = _ownership;
     final controller = _rendezvous;
     final admission = widget.admission;
@@ -580,7 +693,9 @@ extension _DirectRendezvousOperations on _DirectPanelState {
       throw StateError('Rendezvous is not configured for this session.');
     }
     final digest = await endpoint.rendezvousBinding();
-    if (!_current(token) || !identical(endpoint, _endpoint)) return;
+    if (!_current(token) || !_accepting || !identical(endpoint, _endpoint)) {
+      return;
+    }
     await controller.createRoom(admission: admission, sessionBinding: digest);
     if (_current(token)) {
       _showNotice(
@@ -615,6 +730,7 @@ extension _DirectRendezvousOperations on _DirectPanelState {
   });
 
   Future<void> _adoptRendezvousCredentials() => _run(() async {
+    if (!_accepting) return;
     final token = _ownership;
     final controller = _rendezvous;
     final admission = widget.admission;
@@ -626,7 +742,9 @@ extension _DirectRendezvousOperations on _DirectPanelState {
       _rendezvousCredentials.text.trim(),
     );
     final digest = await endpoint.rendezvousBinding();
-    if (!_current(token) || !identical(endpoint, _endpoint)) return;
+    if (!_current(token) || !_accepting || !identical(endpoint, _endpoint)) {
+      return;
+    }
     await controller.adoptPeerCredentials(
       credentials,
       admission: admission,
@@ -642,6 +760,7 @@ extension _DirectRendezvousOperations on _DirectPanelState {
   });
 
   Future<void> _publishRendezvousOffer() => _run(() async {
+    if (!_accepting) return;
     final token = _ownership;
     final controller = _rendezvous;
     final endpoint = _endpoint;
@@ -661,6 +780,7 @@ extension _DirectRendezvousOperations on _DirectPanelState {
   });
 
   Future<void> _waitForRendezvousOffer() => _run(() async {
+    if (!_canVerifyPeer) throw CommunicationOperationIssue.cancelled;
     final token = _ownership;
     final endpoint = _endpoint;
     final controller = _rendezvous;
@@ -668,7 +788,11 @@ extension _DirectRendezvousOperations on _DirectPanelState {
       throw StateError('Rendezvous is not configured for this session.');
     }
     final bytes = await controller.waitForPeerOffer();
-    if (!_current(token) || !identical(endpoint, _endpoint)) return;
+    if (!_current(token) ||
+        !identical(endpoint, _endpoint) ||
+        !_canVerifyPeer) {
+      throw CommunicationOperationIssue.cancelled;
+    }
     final peer = utf8.decode(bytes).trim();
     if (peer.isEmpty || peer.length > 4096) {
       throw const FormatException('Invalid peer signed offer.');
@@ -683,12 +807,14 @@ extension _DirectRendezvousOperations on _DirectPanelState {
     if (port == null) return null;
     return CommunicationRendezvousController(
       port: port,
+      onRoomCleared: () => _roomCleared(port),
       revalidate: () async {
         final endpoint = _endpoint;
         if (endpoint == null) throw StateError('Direct endpoint is closed.');
         await endpoint.rendezvousBinding();
       },
-      isCurrent: () => mounted && _foreground && widget.isCurrent(),
+      isCurrent: () =>
+          mounted && _foreground && _accepting && widget.isCurrent(),
     );
   }
 }
@@ -696,6 +822,11 @@ extension _DirectRendezvousOperations on _DirectPanelState {
 extension _DirectOperationFeedback on _DirectPanelState {
   void _showOperationFailure(int token, Object failure) {
     if (!_current(token)) return;
+    if (failure == CommunicationOperationIssue.transportUnavailable &&
+        _endpoint != null &&
+        !_accepting) {
+      return;
+    }
     _showNotice(
       _i18n.t(
         failure is SecureCommunicationRendezvousException &&
@@ -848,11 +979,19 @@ extension _DirectConnectionPresentation on _DirectPanelState {
         SizedBox(
           height: 110,
           child: SingleChildScrollView(
-            child: SelectableText(_endpoint!.connectionCode),
+            child: _accepting
+                ? SelectionContainer.disabled(
+                    child: Text(_endpoint!.connectionCode),
+                  )
+                : null,
           ),
         ),
         TextButton.icon(
-          onPressed: () => _copySensitive(_endpoint!.connectionCode),
+          onPressed: _ready && _accepting
+              ? () {
+                  if (_accepting) _copySensitive(_endpoint!.connectionCode);
+                }
+              : null,
           icon: const Icon(Icons.copy),
           label: Text(
             _i18n.t(
@@ -864,7 +1003,7 @@ extension _DirectConnectionPresentation on _DirectPanelState {
     ),
     TextField(
       controller: _peer,
-      enabled: _ready && _adapter == null,
+      enabled: _ready && _canVerifyPeer,
       minLines: 2,
       maxLines: 3,
       maxLength: 4096,
@@ -879,7 +1018,7 @@ extension _DirectConnectionPresentation on _DirectPanelState {
       runSpacing: 8,
       children: [
         FilledButton.tonal(
-          onPressed: _ready && _adapter == null ? _configure : null,
+          onPressed: _ready && _canVerifyPeer ? _configure : null,
           child: Text(
             _i18n.t(
               'toolbox.crypto.secure_communication.direct_panel.verify_peer_and_test_reachability',
@@ -912,7 +1051,7 @@ extension _DirectConnectionPresentation on _DirectPanelState {
   Widget _rendezvousFields() {
     final controller = _rendezvous!;
     final credentials = controller.peerCredentials?.encode();
-    final canAdopt = _ready && _endpoint != null && !controller.open;
+    final canAdopt = _ready && _accepting && !controller.open;
     return ExpansionTile(
       key: const ValueKey('rendezvous-workflow'),
       initiallyExpanded: true,
@@ -934,9 +1073,11 @@ extension _DirectConnectionPresentation on _DirectPanelState {
             ),
           ),
         if (credentials != null) ...[
-          SelectableText(credentials),
+          SelectionContainer.disabled(child: Text(credentials)),
           TextButton.icon(
-            onPressed: () => _copySensitive(credentials),
+            onPressed: _ready && _accepting
+                ? () => _copySensitive(credentials, room: controller)
+                : null,
             icon: const Icon(Icons.copy),
             label: Text(
               _i18n.t(
@@ -973,10 +1114,10 @@ extension _DirectConnectionPresentation on _DirectPanelState {
   }
 
   Widget _rendezvousActions(CommunicationRendezvousController controller) {
-    final canCreate = _ready && _endpoint != null && !controller.open;
-    final canPublish = _ready && _endpoint != null && controller.canPublish;
-    final canWait = _ready && controller.canWait && _endpoint != null;
-    final canAdopt = _ready && _endpoint != null && !controller.open;
+    final canCreate = _ready && _accepting && !controller.open;
+    final canPublish = _ready && _accepting && controller.canPublish;
+    final canWait = _ready && controller.canWait && _canVerifyPeer;
+    final canAdopt = _ready && _accepting && !controller.open;
     return Wrap(
       spacing: 8,
       runSpacing: 8,

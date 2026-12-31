@@ -156,6 +156,7 @@ final class ToolboxSecureSecretResult {
 
 enum ToolboxSecureSecretActionStatus {
   completed,
+  clipboardUnconfirmed,
   cancelled,
   busy,
   unavailable,

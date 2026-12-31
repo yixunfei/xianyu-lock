@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../features/public_space/public_space.dart';
+import '../../../services/picker_cache_copy.dart';
 import '../../../services/secure_input/controlled_external_operation_domain.dart';
 import '../../../services/toolbox_picker_interaction.dart';
 import '../../../services/toolbox_external_navigation_interaction.dart';
@@ -92,6 +93,7 @@ final class _ToolboxPublicSpacePageState extends State<ToolboxPublicSpacePage>
   ToolboxPublicSpacePageMode _mode = ToolboxPublicSpacePageMode.upload;
   late ToolboxPublicShareProviderId _uploadProvider;
   ToolboxPublicSpaceUploadSource? _uploadSource;
+  PickerCacheCopy? _uploadCopy;
   ToolboxPublicShareResult? _uploadResult;
   ToolboxPublicShareCancellationToken? _uploadCancellation;
   ToolboxPublicShareCancellationToken? _downloadCancellation;
@@ -143,6 +145,7 @@ final class _ToolboxPublicSpacePageState extends State<ToolboxPublicSpacePage>
     _externalNavigationCoordinator.dispose();
     _externalOperationDomain.dispose();
     _uploadCancellation?.cancel();
+    unawaited(_uploadCopy?.dispose());
     _downloadCancellation?.cancel();
     final pending = _pendingDownload;
     _pendingDownload = null;
@@ -671,6 +674,7 @@ extension _PublicSpacePresentation on _ToolboxPublicSpacePageState {
 extension _PublicSpaceUploadActions on _ToolboxPublicSpacePageState {
   Future<void> _pickUploadFile() async {
     final epoch = ++_operationEpoch;
+    PickerCacheCopy? pending;
     try {
       final source =
           await runPurposeBoundPlatformFilePicker<
@@ -678,15 +682,23 @@ extension _PublicSpaceUploadActions on _ToolboxPublicSpacePageState {
           >(
             interactionCoordinator: _pickerCoordinator,
             purpose: 'public-space-upload-source',
-            picker: widget.filePicker ?? _defaultFilePicker,
-            materialize:
-                widget.uploadSourceFactory ?? createPublicSpaceUploadSource,
+            picker: widget.filePicker ?? pickScopedPlatformFile,
+            materialize: (file) async {
+              final create =
+                  widget.uploadSourceFactory ?? createPublicSpaceUploadSource;
+              final result = await create(file);
+              pending = takePickerCacheCopy(file);
+              return result;
+            },
             disposeMaterialized: (_) {},
           );
       if (!_isCurrent(epoch) || source == null) {
         return;
       }
       _updateState(() {
+        unawaited(_uploadCopy?.dispose());
+        _uploadCopy = pending;
+        pending = null;
         _uploadSource = source;
         _uploadResult = null;
         _uploadError = null;
@@ -699,6 +711,8 @@ extension _PublicSpaceUploadActions on _ToolboxPublicSpacePageState {
               _uploadError = publicSpaceUploadDetailedErrorText(context, error),
         );
       }
+    } finally {
+      await pending?.dispose();
     }
   }
 
@@ -1184,16 +1198,6 @@ extension _PublicSpaceDownloadActions on _ToolboxPublicSpacePageState {
             identical(token, _uploadCancellation) ||
             identical(token, _downloadCancellation));
   }
-}
-
-Future<PlatformFile?> _defaultFilePicker() async {
-  final result = await FilePicker.pickFiles(
-    lockParentWindow: true,
-    allowMultiple: false,
-    withData: false,
-    withReadStream: true,
-  );
-  return result?.files.singleOrNull;
 }
 
 String _publicSpaceFileExtension(String fileName) {

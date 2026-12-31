@@ -10,6 +10,7 @@ import 'package:path/path.dart' as path;
 
 import '../../../features/secure_communication/infrastructure/native/secure_communication_attachments.dart';
 import '../../../features/secure_communication/infrastructure/native/secure_communication_native_protected_message.dart';
+import '../../../features/secure_communication/infrastructure/platform/attachment_source_cleanup.dart';
 import '../../../features/secure_communication/infrastructure/platform/secure_communication_android_attachment_source.dart';
 import '../../../features/secure_communication/infrastructure/platform/secure_communication_ios_attachment_source.dart';
 import '../../../services/toolbox_picker_interaction.dart';
@@ -39,6 +40,7 @@ final class SecureCommunicationAttachmentPanel extends StatefulWidget {
     required this.runExclusive,
     required this.enabled,
     this.managementOnly = false,
+    this.pickSource,
   });
   final String storageRoot;
   final String sessionKey;
@@ -47,6 +49,10 @@ final class SecureCommunicationAttachmentPanel extends StatefulWidget {
   final Future<void> Function() revalidate;
   final bool enabled;
   final bool managementOnly;
+  final Future<AttachmentSourceLease?> Function(
+    void Function(AttachmentCleanupNotice) onCleanup,
+  )?
+  pickSource;
   final Future<void> Function(Future<void> Function()) runExclusive;
   final Future<void> Function(SecureCommunicationNativeProtectedMessage)
   sendManifest;
@@ -56,13 +62,6 @@ final class SecureCommunicationAttachmentPanel extends StatefulWidget {
       _AttachmentPanelState();
 }
 
-final class _AttachmentSource {
-  const _AttachmentSource({required this.path, required this.release});
-
-  final String path;
-  final Future<void> Function() release;
-}
-
 class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
   SecureCommunicationAttachment? _attachment;
   AttachmentProgress? _progress;
@@ -70,6 +69,7 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
   String? _selected;
   String? _status;
   bool _statusError = false;
+  AttachmentCleanupNotice? _sourceCleanup;
   bool _busy = false;
   String? _operationSession;
   AttachmentNetworkSettings? _networkSettings;
@@ -99,6 +99,7 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
     if (oldWidget.sessionKey != widget.sessionKey ||
         oldWidget.storageRoot != widget.storageRoot) {
       _clearSelection();
+      _sourceCleanup = null;
       _entries = [];
     }
   }
@@ -138,6 +139,9 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
       _busy = true;
       _status = null;
       _statusError = false;
+      if (_sourceCleanup == AttachmentCleanupNotice.retried) {
+        _sourceCleanup = null;
+      }
     });
     _operationSession = session;
     try {
@@ -231,6 +235,7 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
   Future<String?> _pick() => runPurposeBoundPlatformFilePicker<String>(
     interactionCoordinator: widget.coordinator,
     purpose: 'communication-attachment-source',
+    reportPickerTimeout: true,
     picker: () async => (await FilePicker.pickFiles(
       lockParentWindow: true,
       withData: false,
@@ -240,7 +245,9 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
     disposeMaterialized: (_) {},
   );
 
-  Future<_AttachmentSource?> _pickAttachmentSource() async {
+  Future<AttachmentSourceLease?> _pickAttachmentSource(
+    void Function(AttachmentCleanupNotice) onCleanup,
+  ) async {
     if (Platform.isAndroid) {
       final coordinator = widget.coordinator;
       final source = await pickWithDocumentAccessRetry(
@@ -252,25 +259,48 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
             widget.isCurrent(),
         pick: () => SecureCommunicationAndroidAttachmentSourcePicker.pick(
           coordinator: coordinator,
+          onCleanup: onCleanup,
         ),
       );
       if (source == null) return null;
-      return _AttachmentSource(path: source.path, release: source.release);
+      return AttachmentSourceLease(source.path, release: source.release);
     }
     if (SecureCommunicationIosAttachmentSourcePicker.supported) {
       final source = await SecureCommunicationIosAttachmentSourcePicker.pick(
         coordinator: widget.coordinator,
+        onCleanup: onCleanup,
       );
       if (source == null) return null;
-      return _AttachmentSource(path: source.path, release: source.release);
+      return AttachmentSourceLease(source.path, release: source.release);
     }
     final source = await _pick();
     if (source == null) return null;
-    return _AttachmentSource(path: source, release: () async {});
+    return AttachmentSourceLease(source);
   }
 
   Future<void> _prepare() async {
-    final source = await _pickAttachmentSource();
+    final root = widget.storageRoot;
+    final session = widget.sessionKey;
+    void recordCleanup(AttachmentCleanupNotice notice) {
+      // Losing focus cancels the operation, but cleanup still belongs to
+      // this session. A later source cannot confirm an older deletion.
+      if (mounted &&
+          widget.storageRoot == root &&
+          widget.sessionKey == session &&
+          _sourceCleanup != AttachmentCleanupNotice.unconfirmed) {
+        setState(() => _sourceCleanup = notice);
+      }
+    }
+
+    final AttachmentSourceLease? picked;
+    try {
+      picked = await (widget.pickSource ?? _pickAttachmentSource)(
+        recordCleanup,
+      );
+    } on TimeoutException {
+      throw CommunicationOperationIssue.pickerTimeout;
+    }
+    final source = picked;
     if (source == null) {
       _check();
       throw CommunicationOperationIssue.cancelled;
@@ -287,7 +317,9 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
         final attachment = _attachment =
             SecureCommunicationAttachment.allocate();
         await _native(
-          () => attachment.prepare(directory: selected, source: source.path),
+          () => source.read(
+            (path) => attachment.prepare(directory: selected, source: path),
+          ),
         );
         _progress = await _native(attachment.progress);
         _metadata = await _native(attachment.metadata);
@@ -297,10 +329,13 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
         await owner.cleanupAfterFailure(selected);
         rethrow;
       }
-      await _send();
     } finally {
-      await source.release();
+      // Also release when setup or session checks fail before the reader runs.
+      if (!await source.close()) {
+        recordCleanup(AttachmentCleanupNotice.unconfirmed);
+      }
     }
+    await _send();
   }
 
   Future<void> _send() async {
@@ -412,11 +447,12 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
   Future<void> _transferNetwork() async {
     final settings = _networkSettings!;
     final routes = _routes!;
-    final network = _network = SecureAttachmentNetwork.pinned(
+    final network = SecureAttachmentNetwork.pinned(
       routes: routes,
       endpoint: settings.endpoint,
       certificatePem: settings.certificate,
     );
+    setState(() => _network = network);
     try {
       await network.transfer(
         attachment: _attachment!,
@@ -444,8 +480,8 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
       }
     } finally {
       network.close();
-      if (identical(_network, network)) {
-        _network = null;
+      if (mounted && identical(_network, network)) {
+        setState(() => _network = null);
       }
     }
   }
@@ -510,19 +546,12 @@ class _AttachmentPanelState extends State<SecureCommunicationAttachmentPanel> {
           ),
         ),
       _controls(),
+      if (_sourceCleanup case final notice? when widget.isCurrent())
+        _cleanupMessage(notice),
       if (_metadata case final metadata?) _fileMetadata(metadata),
       if (!widget.managementOnly) _networkControls(),
       if (_busy) const LinearProgressIndicator(),
-      if (_status != null)
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            _status!,
-            style: _statusError
-                ? TextStyle(color: Theme.of(context).colorScheme.error)
-                : null,
-          ),
-        ),
+      if (_status != null) _statusMessage(_status!, error: _statusError),
     ],
   );
 }
@@ -633,6 +662,41 @@ extension _AttachmentManagement on _AttachmentPanelState {
 
 /// Renders local and network actions while the State owns operation lifetimes.
 extension _AttachmentActionPresentation on _AttachmentPanelState {
+  Widget _cleanupMessage(AttachmentCleanupNotice notice) {
+    final pending = notice == AttachmentCleanupNotice.unconfirmed;
+    return _statusMessage(
+      _i18n.t(
+        pending
+            ? 'toolbox.crypto.secure_communication.attachment_panel.source_cleanup_unconfirmed'
+            : 'toolbox.crypto.secure_communication.attachment_panel.source_cleanup_retried',
+      ),
+      error: pending,
+    );
+  }
+
+  Widget _statusMessage(String message, {required bool error}) => Semantics(
+    liveRegion: true,
+    child: Text(
+      message,
+      style: error
+          ? TextStyle(color: Theme.of(context).colorScheme.error)
+          : null,
+    ),
+  );
+
+  Future<void> _pauseNetwork(SecureAttachmentNetwork network) async {
+    if (!mounted || !identical(_network, network)) return;
+    try {
+      await network.pause();
+    } on Object catch (error) {
+      if (!mounted || !identical(_network, network)) return;
+      _updateState(() {
+        _statusError = true;
+        _status = communicationOperationError(error, i18n: _i18n);
+      });
+    }
+  }
+
   Widget _networkControls() => Wrap(
     spacing: 8,
     runSpacing: 8,
@@ -663,11 +727,9 @@ extension _AttachmentActionPresentation on _AttachmentPanelState {
                   ),
           ),
         ),
-      if (_network != null)
+      if (_network case final network?)
         TextButton(
-          onPressed: () {
-            unawaited(_network!.pause());
-          },
+          onPressed: () => _pauseNetwork(network),
           child: Text(
             _i18n.t(
               'toolbox.crypto.secure_communication.attachment_panel.pause_network',

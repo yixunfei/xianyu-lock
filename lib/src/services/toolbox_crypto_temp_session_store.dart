@@ -20,9 +20,11 @@ class ToolboxCryptoTempSessionLease {
   ToolboxCryptoTempSessionLease._({
     required this.root,
     required this.directory,
+    required this.markerModified,
     required this._leaseHandle,
   });
 
+  final DateTime markerModified;
   final Directory root;
   final Directory directory;
   RandomAccessFile? _leaseHandle;
@@ -30,8 +32,29 @@ class ToolboxCryptoTempSessionLease {
 
   bool get isDisposed => _leaseHandle == null;
 
+  Future<bool> isAvailable() async {
+    if (isDisposed) return false;
+    final marker = File(path.join(directory.path, '.lease'));
+    try {
+      if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          !path.equals(
+            await directory.resolveSymbolicLinks(),
+            directory.absolute.path,
+          ) ||
+          await FileSystemEntity.type(marker.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+        return false;
+      }
+      final stat = await marker.stat();
+      return !isDisposed && stat.size == 1 && stat.modified == markerModified;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   Future<String> newOpaqueTarget() async {
-    if (isDisposed) {
+    if (!await isAvailable()) {
       throw const ToolboxCryptoException('Output directory is invalid.');
     }
     for (var attempt = 0; attempt < 8; attempt += 1) {
@@ -97,6 +120,7 @@ class ToolboxCryptoTempSessionLease {
       // Closing the descriptor still releases the OS lock.
     }
     await handle.close();
+    ToolboxCryptoTempSessionStore._active.remove(directory.path);
     if (deleteSession) {
       await ToolboxCryptoTempSessionStore._deleteSessionDirectory(directory);
     }
@@ -118,6 +142,7 @@ class ToolboxCryptoTempSessionLease {
 class ToolboxCryptoTempSessionStore {
   const ToolboxCryptoTempSessionStore();
 
+  static final _active = <String>{};
   static const int maxRecoverySessionsPerOpen = 256;
   static final RegExp _sessionName = RegExp(r'^[0-9a-f]{32}$');
 
@@ -147,6 +172,7 @@ class ToolboxCryptoTempSessionStore {
           FileSystemEntityType.directory) {
         continue;
       }
+      _active.add(directory.path);
       final leaseFile = File(path.join(directory.path, '.lease'));
       RandomAccessFile? handle;
       var leaseCreated = false;
@@ -170,6 +196,7 @@ class ToolboxCryptoTempSessionStore {
             await leaseFile.length() != 0) {
           throw const ToolboxCryptoException('Output directory is invalid.');
         }
+        await handle.lock(FileLock.exclusive);
         await handle.writeByte(1);
         await handle.flush();
         if (await handle.length() != 1 ||
@@ -179,19 +206,14 @@ class ToolboxCryptoTempSessionStore {
             await leaseFile.length() != 1) {
           throw const ToolboxCryptoException('Output directory is invalid.');
         }
-        await handle.lock(FileLock.exclusive);
-        if (await handle.length() != 1 ||
-            await FileSystemEntity.type(leaseFile.path, followLinks: false) !=
-                FileSystemEntityType.file ||
-            await leaseFile.length() != 1) {
-          throw const ToolboxCryptoException('Output directory is invalid.');
-        }
         return ToolboxCryptoTempSessionLease._(
           root: absoluteRoot,
           directory: directory,
+          markerModified: (await leaseFile.stat()).modified,
           leaseHandle: handle,
         );
       } catch (error, stackTrace) {
+        _active.remove(directory.path);
         await _closeQuietly(handle);
         if (leaseCreated) {
           await _deleteRejectedNewSession(
@@ -215,7 +237,8 @@ class ToolboxCryptoTempSessionStore {
         break;
       }
       inspected += 1;
-      if (entity is! Directory ||
+      if (_active.contains(entity.path) ||
+          entity is! Directory ||
           !_sessionName.hasMatch(path.basename(entity.path)) ||
           await FileSystemEntity.type(entity.path, followLinks: false) !=
               FileSystemEntityType.directory) {
@@ -226,12 +249,19 @@ class ToolboxCryptoTempSessionStore {
         leaseFile.path,
         followLinks: false,
       );
-      if (leaseType != FileSystemEntityType.file) {
-        await _deleteSessionDirectory(entity);
-        continue;
-      }
       try {
-        if (await leaseFile.length() != 1) {
+        if (leaseType != FileSystemEntityType.file ||
+            await leaseFile.length() != 1) {
+          // A different process may still be between mkdir, create and lock.
+          final stat = await entity.stat();
+          if (DateTime.now().difference(stat.modified) <
+                  const Duration(minutes: 5) ||
+              await FileSystemEntity.type(leaseFile.path, followLinks: false) !=
+                  leaseType ||
+              (leaseType == FileSystemEntityType.file &&
+                  await leaseFile.length() == 1)) {
+            continue;
+          }
           await _deleteSessionDirectory(entity);
           continue;
         }

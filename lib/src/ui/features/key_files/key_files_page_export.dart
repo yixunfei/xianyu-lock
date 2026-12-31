@@ -49,6 +49,7 @@ mixin KeyFilesPageExport<TConfig extends KeyFilesPageConfig>
       setState(() {
         // Avoid placing account names and directory structure into the
         // screenshot/semantics surface after the save has completed.
+        keyFilesError = null;
         keyFilesSavedPath = displayName;
         keyFilesStatusMessage = cryptoToolText(
           context,

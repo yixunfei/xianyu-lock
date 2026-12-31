@@ -99,7 +99,11 @@ function Publish-TestProcessOutput {
     return
   }
   try {
-    $content = [System.IO.File]::ReadAllText($Path)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+      $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+      try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
   } catch {
     return
   }
@@ -164,6 +168,25 @@ function Publish-TestProcessOutput {
   }
 }
 
+function Get-CvtProcessSnapshot {
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Get-CimInstance Win32_Process -ErrorAction Stop
+    return
+  }
+  foreach ($item in (Get-Process -ErrorAction SilentlyContinue)) {
+    try {
+      $parent = $item.Parent
+      if ($null -eq $parent) { continue }
+      [pscustomobject]@{
+        ParentProcessId = $parent.Id
+        ProcessId = $item.Id
+        Name = $item.ProcessName
+        WorkingSetSize = $item.WorkingSet64
+      }
+    } catch { continue }
+  }
+}
+
 function Get-TestProcessTreeSnapshot {
   param(
     [Parameter(Mandatory = $true)]
@@ -172,7 +195,7 @@ function Get-TestProcessTreeSnapshot {
 
   $lines = New-Object System.Collections.Generic.List[string]
   try {
-    $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $processes = @(Get-CvtProcessSnapshot)
     $byParent = @{}
     foreach ($item in $processes) {
       $parentId = [int]$item.ParentProcessId
@@ -214,7 +237,7 @@ function Get-TestProcessActivity {
   $cpuSeconds = 0.0
   $processCount = 0
   try {
-    $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $processes = @(Get-CvtProcessSnapshot)
     $byParent = @{}
     foreach ($item in $processes) {
       $parentId = [int]$item.ParentProcessId
@@ -265,6 +288,11 @@ function Stop-TestProcessTree {
     if ($LASTEXITCODE -eq 0) {
       return
     }
+  } else {
+    try {
+      [Diagnostics.Process]::GetProcessById($ProcessId).Kill($true)
+      return
+    } catch { }
   }
   try {
     Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
@@ -315,8 +343,13 @@ function Invoke-TestProcess {
   try {
     Write-Host ("Starting {0} (timeout {1}s, idle timeout {2}s)." -f `
         $Description, $TimeoutSeconds, $IdleTimeoutSeconds)
-    $hostPath = [string](Get-Command powershell.exe -CommandType Application |
-        Select-Object -First 1).Source
+    $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    $program = if (-not $onWindows) { 'pwsh' } elseif ($PSVersionTable.PSEdition -eq 'Core') {
+      'pwsh.exe'
+    } else { 'powershell.exe' }
+    $hostPath = Join-Path $PSHOME $program
+    $startOptions = @{}
+    if ($onWindows) { $startOptions['WindowStyle'] = 'Hidden' }
     $hostScriptPath = Join-Path `
       $script:TestProcessRunnerRoot `
       'test_process_host.ps1'
@@ -350,7 +383,7 @@ function Invoke-TestProcess {
       -RedirectStandardOutput $stdoutPath `
       -RedirectStandardError $stderrPath `
       -PassThru `
-      -NoNewWindow
+      @startOptions
 
     while (-not $process.HasExited) {
       Publish-TestProcessOutput -State $state -Path $stdoutPath -Label 'StdOut'

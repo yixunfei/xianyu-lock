@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -88,48 +89,57 @@ Matcher _hasBoundedProviderPolicy() {
 }
 
 void _registerUguuTest() {
-  test(
-    'uploads Uguu with a randomized name and current response fields',
-    () async {
-      final bytes = Uint8List.fromList(<int>[1, 2, 3, 4]);
-      final client = MockClient.streaming((request, body) async {
-        expect(request.url, Uri.parse('https://uguu.se/upload'));
-        expect(request.followRedirects, isFalse);
-        final multipart = request as http.MultipartRequest;
-        final file = multipart.files.single;
-        expect(file.field, 'files[]');
-        expect(file.filename, matches(RegExp(r'^[0-9a-f]{32}\.bin$')));
-        expect(file.filename, isNot('carrier.bin'));
-        expect(file.contentType.toString(), 'application/octet-stream');
-        await body.drain<void>();
-        return _jsonResponse(<String, Object?>{
-          'success': true,
-          'files': <Map<String, Object?>>[
-            <String, Object?>{
-              'filename': 'qtaPCVME.bin',
-              'size': bytes.length,
-              'hash': '84297c5d939f7517',
-              'url': 'https://n.uguu.se/qtaPCVME.bin',
-            },
-          ],
+  for (final suffix in ['', '?download=a%2Fb&v=1']) {
+    test(
+      'uploads Uguu with a randomized name and current response fields $suffix',
+      () async {
+        final bytes = Uint8List.fromList(<int>[1, 2, 3, 4]);
+        final client = MockClient.streaming((request, body) async {
+          expect(request.url, Uri.parse('https://uguu.se/upload'));
+          expect(request.followRedirects, isFalse);
+          final multipart = request as http.MultipartRequest;
+          final file = multipart.files.single;
+          expect(file.field, 'files[]');
+          expect(file.filename, matches(RegExp(r'^[0-9a-f]{32}\.bin$')));
+          expect(file.filename, isNot('carrier.bin'));
+          expect(file.contentType.toString(), 'application/octet-stream');
+          await body.drain<void>();
+          return _jsonResponse(<String, Object?>{
+            'success': true,
+            'files': <Map<String, Object?>>[
+              <String, Object?>{
+                'filename': 'qtaPCVME.bin',
+                'size': bytes.length,
+                'hash': '84297c5d939f7517',
+                'url': 'https://n.uguu.se/qtaPCVME.bin$suffix',
+              },
+            ],
+          });
         });
-      });
-      addTearDown(client.close);
+        addTearDown(client.close);
 
-      final result = await ToolboxPublicShareService.uploadBytes(
-        provider: ToolboxPublicShareProviderId.uguu,
-        bytes: bytes,
-        fileName: 'carrier.bin',
-        mediaType: 'application/octet-stream',
-        client: client,
-      );
+        final result = await ToolboxPublicShareService.uploadBytes(
+          provider: ToolboxPublicShareProviderId.uguu,
+          bytes: bytes,
+          fileName: 'carrier.bin',
+          mediaType: 'application/octet-stream',
+          client: client,
+        );
 
-      expect(result.url.toString(), 'https://n.uguu.se/qtaPCVME.bin');
-      expect(result.name, 'carrier.bin');
-      expect(result.sizeBytes, bytes.length);
-      expect(result.hash, '84297c5d939f7517');
-    },
-  );
+        expect(
+          ToolboxPublicShareService.registry
+              .resolveDownload(result.url)
+              ?.target
+              .uri,
+          result.url,
+        );
+        expect(result.url.toString(), 'https://n.uguu.se/qtaPCVME.bin$suffix');
+        expect(result.name, 'carrier.bin');
+        expect(result.sizeBytes, bytes.length);
+        expect(result.hash, '84297c5d939f7517');
+      },
+    );
+  }
 }
 
 void _registerUguuMetadataRejectionTest() {
@@ -189,7 +199,7 @@ void _registerFilebinTest() {
       return _filebinSuccessResponse(
         request,
         sizeBytes: 3,
-        hash: _repeatedHash('a'),
+        hash: crypto.sha256.convert([1, 2, 3]).toString(),
       );
     });
     addTearDown(client.close);
@@ -205,8 +215,8 @@ void _registerFilebinTest() {
     expect(result.url.host, 'filebin.net');
     expect(result.name, '用户视频.mp4');
     expect(result.sizeBytes, 3);
-    expect(result.hash, _repeatedHash('a'));
-    expect(result.expiry, '2026-08-18T06:17:34Z');
+    expect(result.hash, crypto.sha256.convert([1, 2, 3]).toString());
+    expect(result.expiry, _validExpiry);
   });
 }
 
@@ -291,13 +301,21 @@ void _registerFilebinIntegrityRejectionTest() {
       return _filebinSuccessResponse(
         request,
         sizeBytes: 1,
-        hash: responseIndex == 1 ? 'not-a-sha256' : _repeatedHash('d'),
-        expiry: responseIndex == 2 ? 'not-a-timestamp' : _validExpiry,
+        hash: responseIndex == 1
+            ? 'not-a-sha256'
+            : responseIndex == 3
+            ? _repeatedHash('0')
+            : crypto.sha256.convert([1]).toString(),
+        expiry: responseIndex == 2
+            ? 'not-a-timestamp'
+            : responseIndex == 4
+            ? '2001-01-01T00:00:00Z'
+            : _validExpiry,
       );
     });
     addTearDown(client.close);
 
-    for (var index = 0; index < 2; index += 1) {
+    for (var index = 0; index < 4; index += 1) {
       await expectLater(
         ToolboxPublicShareService.uploadBytes(
           provider: ToolboxPublicShareProviderId.filebin,
@@ -386,7 +404,7 @@ void _registerStreamingPayloadTest() {
       return _filebinSuccessResponse(
         request,
         sizeBytes: 2048,
-        hash: _repeatedHash('c'),
+        hash: crypto.sha256.convert(received).toString(),
       );
     });
     addTearDown(client.close);
@@ -764,7 +782,7 @@ Matcher _publicShareErrorContaining(
 String _repeatedHash(String character) =>
     List<String>.filled(64, character).join();
 
-const String _validExpiry = '2026-08-18T06:17:34Z';
+const String _validExpiry = '2099-08-18T06:17:34Z';
 final RegExp _hexTokenPattern = RegExp(r'^[0-9a-f]{32}$');
 
 final class _AbortAwareClient extends http.BaseClient {

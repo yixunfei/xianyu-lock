@@ -20,7 +20,7 @@ Uint8List secureBleReceiptForFrames(List<Uint8List> frames) {
   );
   for (final encoded in frames) {
     if (encoded.length <= 34 ||
-        encoded.length > 514 ||
+        encoded.length > 512 ||
         reassembler.push(SecureCapsuleFragment.decode(encoded)) ==
             SecureFragmentDisposition.duplicate) {
       throw const FormatException('Invalid BLE send frame.');

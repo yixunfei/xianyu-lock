@@ -33,7 +33,12 @@ abstract final class DenseTextCodec {
 
   static void validateCover(String cover) {
     DenseTextLimits.textBytes(cover, DenseTextLimits.coverBytes);
+    // The last separator of the inserted end marker can start another
+    // marker when followed by the two trailing code points in the cover.
+    final offset = cover.isEmpty ? 0 : (cover.runes.first > 0xffff ? 2 : 1);
     if (cover.trim().isEmpty ||
+        cover.startsWith(invisibleStart.substring(1), offset) ||
+        cover.startsWith(invisibleEnd.substring(1), offset) ||
         cover.contains(invisibleStart) ||
         cover.contains(invisibleEnd)) {
       throw const DenseTextException(DenseTextFailure.cover);

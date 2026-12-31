@@ -1271,14 +1271,16 @@ SecureSecretChannel::SecureSecretChannel(flutter::BinaryMessenger* messenger,
             ::SecureZeroMemory(characters.data(),
                                characters.size() * sizeof(wchar_t));
           }
-          const bool written = clipboard_outcome.status ==
-                               SecureClipboardWriteStatus::kWritten;
-          const ActionOutcome outcome =
-              written ? ActionOutcome{"completed"}
-                      : ActionOutcome{"invalid",
-                                      status == 0
-                                          ? std::optional<int32_t>()
-                                           : std::optional<int32_t>(status)};
+          const auto disposition =
+              clipboard_lease_.FinishCredentialWrite(clipboard_outcome);
+          ActionOutcome outcome{"invalid"};
+          if (disposition == SecureClipboardWriteStatus::kWritten) {
+            outcome.status = "completed";
+          } else if (disposition == SecureClipboardWriteStatus::kIndeterminate) {
+            outcome.status = "clipboardUnconfirmed";
+          } else if (status != 0) {
+            outcome.native_code = status;
+          }
           sensitive_action_active_ = false;
           result->Success(flutter::EncodableValue(EncodeAction(outcome)));
           return;

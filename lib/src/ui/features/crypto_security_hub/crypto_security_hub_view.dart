@@ -226,6 +226,7 @@ class CryptoSecurityHubView extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetContext) => HubAddQuickModuleSheet(
         modules: availableModules,
@@ -254,9 +255,8 @@ class HubAddQuickModuleSheet extends StatelessWidget {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.72,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: <Widget>[
             Text(
               cryptoToolText(context, 'cipher_vault.hub.quick.sheet_title'),
@@ -274,19 +274,17 @@ class HubAddQuickModuleSheet extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             if (modules.isEmpty)
-              Flexible(
-                child: Center(
-                  child: Text(
-                    cryptoToolText(context, 'cipher_vault.hub.quick.all_added'),
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+              Center(
+                child: Text(
+                  cryptoToolText(context, 'cipher_vault.hub.quick.all_added'),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
               )
             else
-              Flexible(child: _buildModuleList(context, theme)),
+              _buildModuleList(context, theme),
           ],
         ),
       ),
@@ -295,6 +293,8 @@ class HubAddQuickModuleSheet extends StatelessWidget {
 
   Widget _buildModuleList(BuildContext context, ThemeData theme) {
     return ListView.separated(
+      primary: false,
+      physics: const NeverScrollableScrollPhysics(),
       shrinkWrap: true,
       itemCount: modules.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -375,29 +375,31 @@ class _ToolSearchState extends State<_ToolSearch> {
   String _normalize(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
 
-  int _rank(HubModule module) {
-    if (_query.isEmpty) return 0;
+  int _rank(HubModule module, String query) {
+    if (query.isEmpty) return 0;
     final title = _normalize(module.title);
     final aliases = (_aliases[module.id] ?? '').split(' ');
-    if (title == _query) return 0;
-    if (aliases.contains(_query)) return 1;
-    if (title.contains(_query)) return 2;
-    if (module.id.contains(_query) ||
-        aliases.any((word) => word.contains(_query))) {
+    if (title == query) return 0;
+    if (aliases.contains(query)) return 1;
+    if (title.contains(query)) return 2;
+    if (module.id.contains(query) ||
+        aliases.any((word) => word.contains(query))) {
       return 3;
     }
-    return _normalize(module.subtitle).contains(_query) ? 4 : 5;
+    return _normalize(module.subtitle).contains(query) ? 4 : 5;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final matches = widget.modules.where((m) => _rank(m) < 5).toList()
-      ..sort((a, b) {
-        final rank = _rank(a).compareTo(_rank(b));
+  List<HubModule> _matches(String query) =>
+      widget.modules.where((m) => _rank(m, query) < 5).toList()..sort((a, b) {
+        final rank = _rank(a, query).compareTo(_rank(b, query));
         return rank == 0
             ? widget.modules.indexOf(a).compareTo(widget.modules.indexOf(b))
             : rank;
       });
+
+  @override
+  Widget build(BuildContext context) {
+    final matches = _matches(_query);
     return Scaffold(
       appBar: AppBar(
         title: TextField(
@@ -425,12 +427,14 @@ class _ToolSearchState extends State<_ToolSearch> {
           autocorrect: false,
           enableSuggestions: false,
           onChanged: (value) => setState(() => _query = _normalize(value)),
-          onSubmitted: (_) {
-            if (matches.isNotEmpty &&
-                _query.isNotEmpty &&
-                (matches.length == 1 ||
-                    _rank(matches.first) < _rank(matches[1]))) {
-              Navigator.pop(context, matches.first);
+          onSubmitted: (value) {
+            final query = _normalize(value);
+            final current = _matches(query);
+            if (current.isNotEmpty &&
+                query.isNotEmpty &&
+                (current.length == 1 ||
+                    _rank(current.first, query) < _rank(current[1], query))) {
+              Navigator.pop(context, current.first);
             }
           },
         ),

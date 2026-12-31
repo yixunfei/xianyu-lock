@@ -43,6 +43,8 @@ final class VeraCryptWorkspacePanel extends StatelessWidget {
         !selected.isReadOnly &&
         state.veraCryptFsSession != null &&
         !state.veraCryptFsSession!.isClosed &&
+        !state.veraCryptFsBusy &&
+        !state.veraCryptFsExportBusy &&
         !state.veraCryptWorkspaceBusy;
     return CryptoToolSettingsPanel(
       title: cryptoToolText(
@@ -115,7 +117,10 @@ final class VeraCryptWorkspacePanel extends StatelessWidget {
             runSpacing: 8,
             children: <Widget>[
               OutlinedButton.icon(
-                onPressed: state.veraCryptWorkspaceBusy
+                onPressed:
+                    !state.veraCryptWorkspaceMatchesSelection() ||
+                        state.veraCryptFsBusy ||
+                        state.veraCryptWorkspaceBusy
                     ? null
                     : state.veraCryptDetectWorkspaceChanges,
                 icon: const Icon(Icons.sync_rounded),
@@ -129,7 +134,9 @@ final class VeraCryptWorkspacePanel extends StatelessWidget {
               if (manifest.providerEnabled)
                 OutlinedButton.icon(
                   onPressed:
-                      (state.veraCryptWorkspaceBusy ||
+                      (!state.veraCryptWorkspaceMatchesSelection() ||
+                          state.veraCryptFsBusy ||
+                          state.veraCryptWorkspaceBusy ||
                           !state.veraCryptCanWriteSelectedContainer)
                       ? null
                       : state.veraCryptOpenWorkspaceEditor,
@@ -145,7 +152,10 @@ final class VeraCryptWorkspacePanel extends StatelessWidget {
                 key: const ValueKey<String>(
                   'crypto_veracrypt_workspace_reveal_button',
                 ),
-                onPressed: state.veraCryptWorkspaceBusy
+                onPressed:
+                    !state.veraCryptWorkspaceMatchesSelection() ||
+                        state.veraCryptFsBusy ||
+                        state.veraCryptWorkspaceBusy
                     ? null
                     : state.veraCryptRevealWorkspaceLocation,
                 icon: const Icon(Icons.folder_open_rounded),
@@ -158,15 +168,23 @@ final class VeraCryptWorkspacePanel extends StatelessWidget {
               ),
               FilledButton.icon(
                 onPressed:
-                    (state.veraCryptWorkspaceBusy ||
+                    (!state.veraCryptCanCommitWorkspace ||
+                        state.veraCryptFsBusy ||
+                        state.veraCryptWorkspaceBusy ||
                         !state.veraCryptCanWriteSelectedContainer)
                     ? null
                     : state.veraCryptCommitWorkspace,
-                icon: const Icon(Icons.save_rounded),
+                icon: Icon(
+                  manifest.hasPendingCommit && manifest.isExpired
+                      ? Icons.fact_check_outlined
+                      : Icons.save_rounded,
+                ),
                 label: Text(
                   cryptoToolText(
                     context,
-                    'toolbox.crypto.veracrypt.workspace.commit_button',
+                    manifest.hasPendingCommit && manifest.isExpired
+                        ? 'toolbox.crypto.veracrypt.workspace.verify_expired'
+                        : 'toolbox.crypto.veracrypt.workspace.commit_button',
                   ),
                 ),
               ),

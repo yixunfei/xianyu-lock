@@ -1,8 +1,23 @@
 import 'dart:math' as math;
 
+import '../../core/security/sensitive_bytes.dart';
 import 'file_crypto_stream_dependencies.dart';
 import 'file_crypto_stream_models.dart';
 import 'file_crypto_stream_support.dart';
+
+/// Takes ownership immediately, including when the first checkpoint fails.
+Future<void> consumeFileCryptoPlainChunk(
+  Uint8List chunk,
+  ToolboxCryptoOperationBudget budget,
+  Future<void> Function(Uint8List) consume,
+) async {
+  try {
+    budget.checkpoint();
+    await consume(chunk);
+  } finally {
+    wipeSensitiveListBestEffort(chunk);
+  }
+}
 
 final class _FileCryptoDecryptionRequest {
   const _FileCryptoDecryptionRequest({
@@ -311,10 +326,11 @@ final class _FileCryptoDecryptionSession extends FileCryptoStreamSupport {
         chunkCount: manifest!.chunkCount,
         expectedPlainLength: expectedPlainChunkBytes,
       );
-      budget.checkpoint();
-      wipeFileCryptoBytes(activeChunk);
-      activeChunk = null;
-      await _writePlainChunk(plainChunk, chunkIndex);
+      await consumeFileCryptoPlainChunk(plainChunk, budget, (chunk) {
+        wipeFileCryptoBytes(activeChunk);
+        activeChunk = null;
+        return _writePlainChunk(chunk, chunkIndex);
+      });
     }
     if (writtenPlainBytes != manifest!.plainBytes) {
       throw const ToolboxCryptoException('Crypto envelope is invalid.');
@@ -330,19 +346,14 @@ final class _FileCryptoDecryptionSession extends FileCryptoStreamSupport {
     if (isDataChunk &&
         chunkIndex < manifest!.dataChunkCount - 1 &&
         writeLength != chunkBytes) {
-      wipeFileCryptoBytes(plainChunk);
       throw const ToolboxCryptoException('Crypto envelope is invalid.');
     }
-    try {
-      if (writeLength > 0) {
-        final output = Uint8List.sublistView(plainChunk, 0, writeLength);
-        outputDigest.update(output);
-        await budget.complete(() => request.write(output));
-        budget.checkpoint();
-        writtenPlainBytes += writeLength;
-      }
-    } finally {
-      wipeFileCryptoBytes(plainChunk);
+    if (writeLength > 0) {
+      final output = Uint8List.sublistView(plainChunk, 0, writeLength);
+      outputDigest.update(output);
+      await budget.complete(() => request.write(output));
+      budget.checkpoint();
+      writtenPlainBytes += writeLength;
     }
   }
 

@@ -103,6 +103,7 @@ function Invoke-NativeSuite {
     }
     Invoke-BoundedNative -Executable $adb -Name native-tests -TimeoutSeconds 180 -Arguments @(
         '-s', $Device, 'shell', 'am', 'instrument', '-w', '-e', 'class', $classes,
+        '-e', 'disableAnalytics', 'true',
         "$runnerId/androidx.test.runner.AndroidJUnitRunner"
     )
     $testOutput = Get-Content -LiteralPath (Join-Path $logRoot 'native-tests.out') -Raw

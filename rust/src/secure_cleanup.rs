@@ -33,6 +33,45 @@ pub(crate) fn overwrite(
     }
 }
 
+/// A desktop editor may save again at any point after a successful commit.
+/// Keep the exclusive handle from the first byte checked through disposition.
+#[cfg(windows)]
+pub(crate) fn remove_committed_stage(
+    path: &Path,
+    size: u64,
+    expected_sha256: &[u8],
+) -> NativeResult {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use zeroize::Zeroizing;
+
+    let mut file = open_without_following(path, true)?.ok_or(NativeError::Conflict)?;
+    validate_opened_file(&file)?;
+    if file
+        .metadata()
+        .map_err(|_| NativeError::CryptoFailure)?
+        .len()
+        != size
+    {
+        return Err(NativeError::Conflict);
+    }
+    let mut hash = Sha256::new();
+    let mut chunk = Zeroizing::new(vec![0u8; ZERO_CHUNK_BYTES]);
+    let mut remaining = size;
+    while remaining > 0 {
+        let count = remaining.min(ZERO_CHUNK_BYTES as u64) as usize;
+        file.read_exact(&mut chunk[..count])
+            .map_err(|_| NativeError::CryptoFailure)?;
+        hash.update(&chunk[..count]);
+        remaining -= count as u64;
+    }
+    if format!("{:x}", hash.finalize()).as_bytes() != expected_sha256 {
+        return Err(NativeError::Conflict);
+    }
+    overwrite_opened_file(&mut file)?;
+    delete_opened_file(path, file)
+}
+
 fn overwrite_opened_file(file: &mut File) -> NativeResult {
     let length = file
         .metadata()

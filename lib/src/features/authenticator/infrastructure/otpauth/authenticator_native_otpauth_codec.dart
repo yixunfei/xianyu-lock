@@ -9,6 +9,23 @@ import '../../domain/authenticator_extended_v1_import.dart';
 import '../../domain/authenticator_extended_v1_policy.dart';
 import '../authenticator_extended_v1_repository.dart';
 
+/// Takes ownership of the platform credential. Only the native codec can
+/// borrow it for parsing. Neither the URI nor the seed crosses as Dart text.
+final class AuthenticatorNativeUriHandle
+    implements AuthenticatorExtendedV1CredentialHandle {
+  AuthenticatorNativeUriHandle(CryptoNativeCredentialHandle credential)
+    : _credential = credential;
+  CryptoNativeCredentialHandle? _credential;
+  @override
+  bool get isDisposed => _credential == null;
+  @override
+  void dispose() {
+    final handle = _credential;
+    _credential = null;
+    handle?.dispose();
+  }
+}
+
 /// Production import adapter. URI parsing and seed creation happen in the
 /// native core; this class decodes only the bounded metadata projection.
 final class AuthenticatorNativeOtpAuthCodec
@@ -26,10 +43,11 @@ final class AuthenticatorNativeOtpAuthCodec
   Future<AuthenticatorExtendedV1ImportArtifact?> parseProtectedUri({
     required AuthenticatorExtendedV1CredentialHandle protectedUri,
   }) async {
-    if (protectedUri is! CryptoNativeCredentialHandle) {
-      throw ArgumentError.value(protectedUri, 'protectedUri');
+    if (protectedUri is! AuthenticatorNativeUriHandle ||
+        protectedUri.isDisposed) {
+      throw ArgumentError('A live protected URI is required.');
     }
-    final nativeUri = protectedUri as CryptoNativeCredentialHandle;
+    final nativeUri = protectedUri._credential!;
     late final CryptoNativeProtectedCredentialParseResult parsed;
     try {
       parsed = CryptoNative.parseAuthenticatorExtendedV1OtpAuth(nativeUri);
@@ -93,7 +111,9 @@ final class AuthenticatorNativeOtpAuthCodec
       digits: digits,
       issuer: issuerText.isEmpty ? null : issuerText,
       accountName: accountName,
-      periodSeconds: type == AuthenticatorExtendedV1Type.totp ? movingFactor : null,
+      periodSeconds: type == AuthenticatorExtendedV1Type.totp
+          ? movingFactor
+          : null,
       counter: type == AuthenticatorExtendedV1Type.hotp ? movingFactor : null,
       seedByteLength: seedByteLength,
       unknownParameterNames: List<String>.unmodifiable(unknown),
@@ -122,7 +142,8 @@ final class AuthenticatorNativeOtpAuthCodec
       };
 }
 
-typedef AuthenticatorExtendedV1NativeOtpAuthCodec = AuthenticatorNativeOtpAuthCodec;
+typedef AuthenticatorExtendedV1NativeOtpAuthCodec =
+    AuthenticatorNativeOtpAuthCodec;
 
 final class _Reader {
   _Reader(this._bytes);

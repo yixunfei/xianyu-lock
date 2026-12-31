@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:path/path.dart' as path;
 
+import '../../../services/picker_cache_copy.dart';
 import 'image_capacity_page_base.dart';
 import 'image_capacity_page_dependencies.dart';
 
@@ -70,17 +71,10 @@ mixin ImageCapacityPagePicker<TConfig extends ImageCapacityPageConfig>
   }
 
   CryptoPlatformFilesPickerForTesting _imageCapacityBuildDefaultPicker() {
-    return () async {
-      final picked = await FilePicker.pickFiles(
-        lockParentWindow: true,
-        allowMultiple: false,
-        type: FileType.custom,
-        allowedExtensions: imageCapacityInputExtensions,
-        withData: false,
-        withReadStream: true,
-      );
-      return picked?.files;
-    };
+    return () => pickScopedPlatformFiles(
+      type: FileType.custom,
+      allowedExtensions: imageCapacityInputExtensions,
+    );
   }
 
   Future<ImageUpscalePickedProduct?> _imageCapacityMaterializePickedImage({

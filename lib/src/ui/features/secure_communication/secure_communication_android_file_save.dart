@@ -53,6 +53,10 @@ final class SecureCommunicationAndroidFileSave
         _invoke('pick', {'name': '$kind.cvtcomm'}).timeout(pickerTimeout),
         interaction.whenCancelled.then((_) => <Object?, Object?>{}),
       ]);
+      if (picked['status'] == 'invalid') throw DocumentSelectionFailure.invalid;
+      if (picked['status'] == 'unavailable') {
+        throw DocumentSelectionFailure.unavailable;
+      }
       if (picked['status'] != 'selected' ||
           !coordinator.markPickerReturned(interaction) ||
           !await coordinator.waitUntilAdoptable(interaction) ||
@@ -89,8 +93,26 @@ final class SecureCommunicationAndroidFileSave
         displayedName: '$kind.cvtcomm',
         platformCopyIrrevocable: true,
       );
-    } on Object {
+    } on DocumentSelectionFailure {
+      rethrow;
+    } on TimeoutException {
+      if (!_writeRequested) throw DocumentSelectionFailure.timeout;
+      return _outcome(true);
+    } on PlatformException catch (error) {
+      if (_writeRequested) return _outcome(true);
+      throw switch (error.code) {
+        'busy' => DocumentSelectionFailure.busy,
+        'invalid' => DocumentSelectionFailure.invalid,
+        _ => DocumentSelectionFailure.unavailable,
+      };
+    } on StateError {
+      if (_interaction == null && isCurrent() && coordinator.hostReady) {
+        throw DocumentSelectionFailure.busy;
+      }
       return _outcome(_writeRequested);
+    } on Object {
+      if (!_writeRequested) throw DocumentSelectionFailure.unavailable;
+      return _outcome(true);
     } finally {
       final interaction = _interaction;
       if (interaction != null) coordinator.cancel(interaction);

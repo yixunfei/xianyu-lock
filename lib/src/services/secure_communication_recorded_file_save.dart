@@ -12,6 +12,14 @@ import 'secure_communication_recorded_send.dart';
 import 'secure_communication_send_record.dart';
 import 'toolbox_picker_interaction.dart';
 
+/// The provider has not been asked to write any bytes.
+enum DocumentSelectionFailure implements Exception {
+  busy,
+  invalid,
+  unavailable,
+  timeout,
+}
+
 /// A purpose-bound local/provider writer. Only an explicit precommit outcome
 /// proves that cancellation is retryable; thrown errors carry no such proof.
 abstract interface class SecureCommunicationFileSaveOperation {
@@ -125,6 +133,8 @@ final class SecureCommunicationRecordedFileSave {
     ).whenComplete(() => wipeSensitiveListBestEffort(bytes));
     try {
       return await pending.timeout(timeout);
+    } on DocumentSelectionFailure {
+      rethrow;
     } on Object {
       try {
         await operation.cancel().timeout(const Duration(milliseconds: 250));

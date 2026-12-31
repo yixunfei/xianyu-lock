@@ -2,6 +2,8 @@ enum CommunicationOperationIssue implements Exception {
   cancelled,
   noPendingPairing,
   multiplePendingInbox,
+  inboxAlreadyProcessed,
+  pickerTimeout,
   importedCardRequired,
   returnCardMismatch,
   noOutgoingArtifact,

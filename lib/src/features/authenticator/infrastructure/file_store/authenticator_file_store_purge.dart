@@ -14,6 +14,8 @@ mixin AuthenticatorFileStorePurge on AuthenticatorFileStorePromotion {
     expectedScope,
     required ToolboxAuthenticatorRepositoryFileAuthenticator authenticator,
     required bool userAuthorized,
+    bool historyOnly = false,
+    bool Function()? isCurrent,
   }) async {
     authFileValidateConfiguration();
     if (!userAuthorized) {
@@ -33,7 +35,12 @@ mixin AuthenticatorFileStorePurge on AuthenticatorFileStorePromotion {
       expectedScope: expectedScope,
       authenticator: authenticator,
     );
-    return authFileCommitSidecarPurge(file, expectedScope);
+    return authFileCommitSidecarPurge(
+      file,
+      expectedScope,
+      historyOnly: historyOnly,
+      isCurrent: isCurrent,
+    );
   }
 
   Future<void> authFileAuthenticatePurgeTarget({
@@ -76,8 +83,10 @@ mixin AuthenticatorFileStorePurge on AuthenticatorFileStorePromotion {
   Future<ToolboxAuthenticatorRepositoryRecoverySidecarsPurgeResult>
   authFileCommitSidecarPurge(
     File file,
-    ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope expectedScope,
-  ) async {
+    ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope expectedScope, {
+    required bool historyOnly,
+    required bool Function()? isCurrent,
+  }) async {
     final directoryLock = await authFileOpenDirectoryLock(file.parent);
     RandomAccessFile? targetLock;
     try {
@@ -91,7 +100,10 @@ mixin AuthenticatorFileStorePurge on AuthenticatorFileStorePromotion {
           'Authenticator target changed while recovery sidecar purge was pending.',
         );
       }
-      final sidecars = await authFileInspectCanonicalSidecarsForPurge(file);
+      final sidecars = await authFileInspectCanonicalSidecarsForPurge(
+        file,
+        historyTarget: historyOnly ? commitTarget : null,
+      );
       final commitScope = authFileBuildPurgeScope(
         target: file,
         targetVersion: commitTarget,
@@ -106,6 +118,8 @@ mixin AuthenticatorFileStorePurge on AuthenticatorFileStorePromotion {
       final purge = await authFilePurgeCanonicalSidecarsUnlocked(
         file,
         initialSidecars: sidecars,
+        historyTarget: historyOnly ? expectedScope.targetVersion : null,
+        isCurrent: isCurrent,
       );
       final retainedTarget = await authFileReadVersion(file);
       if (!retainedTarget.matches(expectedScope.targetVersion)) {

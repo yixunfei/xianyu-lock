@@ -83,6 +83,136 @@ final class AuthenticatorV1Store {
     );
   }
 
+  Future<({bool exists, int count, bool canClean, int unfinished})> inventory(
+    File file,
+  ) => _fileStore.authFileWithLock(file, () async {
+    final files = await _fileStore.authFileSidecarFiles(file);
+    final backups = files.where(
+      (item) =>
+          _fileStore.authFileSidecarKind(file, item) ==
+          ToolboxAuthenticatorRepositoryRecoveryCandidateKind.recovery,
+    );
+    return (
+      exists: await exists(file),
+      count: files.length,
+      canClean: backups.length > 1,
+      unfinished: files.length - backups.length,
+    );
+  });
+
+  /// Move reviewed pending/failed ciphertext out of the active quota.
+  /// A missing primary permits only empty staging files to be isolated.
+  Future<void> archiveUnfinished({
+    required File file,
+    required List<ToolboxAuthenticatorRepositoryRecoveryCandidate> reviewed,
+    required ToolboxAuthenticatorRepositoryFileVersion? authenticatedTarget,
+    required bool userAuthorized,
+    required bool Function() isCurrent,
+  }) async {
+    if (!userAuthorized || !isCurrent() || reviewed.isEmpty) {
+      throw const FileSystemException();
+    }
+    final directoryLock = await _fileStore.authFileOpenDirectoryLock(
+      file.parent,
+    );
+    try {
+      await _fileStore.authFileAcquireLock(directoryLock);
+      await _fileStore.authFileWithLock(file, () async {
+        if (authenticatedTarget == null
+            ? await exists(file)
+            : !(await _fileStore.authFileReadVersion(file))
+                  .matches(authenticatedTarget)) {
+          throw const FileSystemException();
+        }
+        final archive = Directory(
+          path.join(file.parent.path, 'unfinished-archive'),
+        );
+        await archive.create();
+        if (await FileSystemEntity.type(archive.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          throw const FileSystemException();
+        }
+        for (final item in reviewed) {
+          final source = File(item.path);
+          final kind = _fileStore.authFileSidecarKind(file, source);
+          if (kind == null ||
+              kind != item.kind ||
+              kind ==
+                  ToolboxAuthenticatorRepositoryRecoveryCandidateKind
+                      .recovery ||
+              !isCurrent() ||
+              (authenticatedTarget == null && item.version != null)) {
+            throw const FileSystemException();
+          }
+          final destination = File(
+            path.join(archive.path, path.basename(source.path)),
+          );
+          _fileStore.authFileMoveToVacantPath(source, destination);
+          try {
+            final version = item.version;
+            if (version == null
+                ? await destination.length() != 0
+                : !(await _fileStore.authFileReadVersion(destination))
+                      .matches(version)) {
+              throw const FileSystemException();
+            }
+          } on Object {
+            _fileStore.authFileMoveToVacantPath(destination, source);
+            rethrow;
+          }
+        }
+      });
+    } finally {
+      await _fileStore.authFileReleaseLock(directoryLock);
+    }
+  }
+
+  Future<List<ToolboxAuthenticatorRepositoryRecoveryCandidate>> candidates(
+    File file,
+  ) => _fileStore.inspectRecoveryCandidates(file: file);
+
+  Future<ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope> cleanupScope(
+    File file,
+  ) => _fileStore.inspectRecoverySidecarPurgeScope(
+    file: file,
+    historyOnly: true,
+  );
+
+  Future<void> cleanHistory({
+    required File file,
+    required ToolboxAuthenticatorRepositoryRecoverySidecarPurgeScope reviewed,
+    required ToolboxAuthenticatorRepositoryFileAuthenticator authenticate,
+    required bool userAuthorized,
+    required bool Function() isCurrent,
+  }) async {
+    await _fileStore.purgeRecoverySidecarsWithCas(
+      file: file,
+      expectedScope: reviewed,
+      authenticator: authenticate,
+      userAuthorized: userAuthorized,
+      historyOnly: true,
+      isCurrent: isCurrent,
+    );
+  }
+
+  Future<void> restoreMissing({
+    required File file,
+    required ToolboxAuthenticatorRepositoryRecoveryCandidate reviewed,
+    required ToolboxAuthenticatorRepositoryFileAuthenticator authenticate,
+    required bool userAuthorized,
+    required bool Function() isCurrent,
+  }) async {
+    await _fileStore.promoteAuthenticatedRecoveryCandidate(
+      target: file,
+      candidate: File(reviewed.path),
+      expectedCandidate: reviewed.version!,
+      authenticator: authenticate,
+      userAuthorized: userAuthorized,
+      requireMissingTarget: true,
+      isCurrent: isCurrent,
+    );
+  }
+
   Future<ToolboxAuthenticatorRepositoryFileWriteResult> create({
     required File file,
     required Uint8List encryptedContainer,
@@ -118,6 +248,7 @@ final class AuthenticatorV1Store {
       file: file,
       bytes: encryptedContainer,
       expectedSource: expectedSource,
+      rotateVerifiedRecovery: true,
       candidateAuthenticator: (persisted) {
         if (!_constantTimeBytesEqual(persisted, encryptedContainer)) {
           throw const FileSystemException(

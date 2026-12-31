@@ -14,8 +14,8 @@ Map<String, Object> _descriptor() => {
   'version': 1,
   'type': 'cvt-attachment-routes',
   'fileId': '01010101010101010101010101010101',
-  'totalBytes': 9,
-  'chunkBytes': 8,
+  'totalBytes': 65537,
+  'chunkBytes': 65536,
   'routes': [
     for (var i = 1; i <= 2; i++)
       base64Url.encode(List.filled(16, i)).replaceAll('=', ''),
@@ -46,7 +46,7 @@ final class _Chunks implements AttachmentChunkPort {
   _Chunks({this.receiving = false});
   final bool receiving;
   final chunks = [
-    Uint8List.fromList(List.filled(24, 8)),
+    Uint8List.fromList(List.filled(65552, 8)),
     Uint8List.fromList(List.filled(17, 9)),
   ];
   final received = <int, Uint8List>{};
@@ -55,8 +55,8 @@ final class _Chunks implements AttachmentChunkPort {
   @override
   Future<AttachmentMetadata> metadata() async => AttachmentMetadata(
     fileId: Uint8List.fromList(List.filled(16, 1)),
-    plaintextBytes: 9,
-    chunkBytes: 8,
+    plaintextBytes: 65537,
+    chunkBytes: 65536,
     chunkCount: 2,
     receiving: receiving,
   );
@@ -101,6 +101,24 @@ final class _Chunks implements AttachmentChunkPort {
 }
 
 void main() {
+  test(
+    'multi-chunk routes require 64 KiB while a single chunk can be smaller',
+    () {
+      expect(
+        () => _routes({..._descriptor(), 'chunkBytes': 65535}),
+        throwsFormatException,
+      );
+      expect(
+        _routes({
+          ..._descriptor(),
+          'chunkBytes': 7,
+          'totalBytes': 7,
+          'routes': [(_descriptor()['routes'] as List).first],
+        }).chunkCount,
+        1,
+      );
+    },
+  );
   _descriptorTests();
   _uploadRecoveryTests();
   _downloadAndLifecycleTests();
@@ -200,7 +218,7 @@ void _uploadRecoveryTests() {
           if (request.url.path.endsWith('status')) return _status();
           if (request.method == 'PUT') puts++;
           return http.Response.bytes(
-            List.filled(24, 3),
+            List.filled(65552, 3),
             200,
             headers: {'content-type': 'application/octet-stream'},
           );

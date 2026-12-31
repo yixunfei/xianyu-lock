@@ -16,7 +16,7 @@ from protocol import RequestError, read_request, respond
 from listener import BoundedTlsListener
 from secure_transport_common.request_budget import RequestBudget
 from secure_transport_common.edge_policy import EdgePolicy
-from store import CiphertextStore
+from store import CiphertextStore, publish_allocation
 from attachments import DEFAULT_CHUNK_BYTES, provision_attachment
 from relay_store import RelayStore
 from online_card_store import OnlineCardStore
@@ -129,29 +129,71 @@ class CiphertextService:
         await respond(writer, status, body)
 
 
+async def maintain_expiry(store: CiphertextStore, stop: asyncio.Event):
+    while not stop.is_set():
+        try:
+            more = await asyncio.to_thread(store.sweep_expired)
+            delay = 0.1 if more else 30
+        except (sqlite3.Error, OSError):
+            # Bounded retry on lock contention or transient storage failures.
+            delay = 5
+        try:
+            await asyncio.wait_for(stop.wait(), delay)
+        except TimeoutError:
+            pass
+
+
+def _online_path(store: Path) -> Path:
+    return store.with_name(store.name + ".online")
+
+
 async def serve(args):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.set_alpn_protocols(["http/1.1"])
     context.load_cert_chain(args.certificate, args.key)
     service = CiphertextService(CiphertextStore(args.store), RelayStore(relay_path(args.store)),
-                                OnlineCardStore(Path(str(args.store) + ".online")), edge_peers=args.edge_peer)
+                                OnlineCardStore(_online_path(args.store)), edge_peers=args.edge_peer)
     server = await BoundedTlsListener(context, service.handle, args.host, args.port,
                                      edge_peers=args.edge_peer).start()
+    stop = asyncio.Event()
+    maintenance = asyncio.create_task(maintain_expiry(service.store, stop))
     try:
         await server.serve_forever()
     finally:
-        await server.close()
+        stop.set()
+        try:
+            await server.close()
+        finally:
+            await maintenance
+
+
+def _mailbox_status_time(db: sqlite3.Connection) -> int:
+    # Before the first service start a v1 mailbox may have no clock table or row.
+    floor = 0
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_clock'").fetchone():
+        row = db.execute("SELECT floor FROM service_clock WHERE id=1").fetchone()
+        if row is not None:
+            floor = row[0]
+    return max(int(time.time()), floor)
 
 
 def storage_status(path: Path, table: str) -> dict:
-    # Counts filesystem bytes and times one indexed active-slot query. Route
-    # identities, grants and ciphertext never appear in monitoring output.
+    # Route identities, grants and ciphertext never appear in monitoring output.
     started = time.perf_counter()
-    if table not in ("slots", "grants"):
+    if table not in ("slots", "grants", "entries"):
         raise ValueError("Unknown store type")
+    backlog = {}
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("BEGIN")  # Read the clock and backlog from the same snapshot.
         db.execute(f"SELECT expires FROM {table} WHERE state != 2 ORDER BY expires LIMIT 1").fetchone()
+        if table == "slots":
+            count, size, oldest = db.execute(
+                "SELECT count(*), coalesce(sum(size), 0), min(expires) FROM slots "
+                "WHERE state = 1 AND body IS NOT NULL AND expires <= ?", (_mailbox_status_time(db),)
+            ).fetchone()
+            backlog = {"expired_bodies": count, "expired_bytes": size,
+                       "oldest_expiry": oldest}
     elapsed_ms = (time.perf_counter() - started) * 1000
     total = path.stat().st_size
     for suffix in ("-wal", "-shm"):
@@ -159,7 +201,7 @@ def storage_status(path: Path, table: str) -> dict:
             total += Path(str(path) + suffix).stat().st_size
         except FileNotFoundError:
             pass
-    return {"bytes": total, "read_ms": round(elapsed_ms, 2)}
+    return {"bytes": total, "read_ms": round(elapsed_ms, 2), **backlog}
 
 
 def main():
@@ -203,6 +245,9 @@ def main():
         stores = {"mailbox": storage_status(args.store, "slots")}
         if relay_path(args.store).exists():
             stores["relay"] = storage_status(relay_path(args.store), "grants")
+        online = _online_path(args.store)
+        if online.exists():
+            stores["online"] = storage_status(online, "entries")
         print(json.dumps(stores, separators=(",", ":")))
         if (sum(store["bytes"] for store in stores.values()) > args.max_bytes or
                 any(store["read_ms"] > args.max_read_ms for store in stores.values())):
@@ -210,28 +255,24 @@ def main():
     elif args.action == "provision-relay":
         provision_relay(args)
     else:
-        # Exclusive output creation avoids overwriting an existing capability.
-        # No capability is printed to stdout or passed on a process command line.
-        descriptor = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="ascii") as output:
-            store = CiphertextStore(args.store)
-            if args.action == "provision-attachment":
-                value = provision_attachment(store, args.file_id, args.bytes,
-                                             args.chunk_bytes, args.lifetime)
-                output.write(json.dumps(value, separators=(",", ":")) + "\n")
-            elif args.action == "provision-public-card":
-                route = store.provision_fixed(args.route, args.bytes, args.lifetime)
-                value = {
-                    "version": 1,
-                    "type": "cvt-public-card-route",
-                    "route": route,
-                    "objectBytes": args.bytes,
-                }
-                output.write(json.dumps(value, separators=(",", ":")) + "\n")
-            else:
-                output.write(store.provision(args.bytes, args.lifetime) + "\n")
-            output.flush()
-            os.fsync(output.fileno())
+        if os.path.lexists(args.output):
+            raise FileExistsError(args.output)
+        store = CiphertextStore(args.store)
+        if args.action == "provision-attachment":
+            value = provision_attachment(store, args.file_id, args.bytes,
+                                         args.chunk_bytes, args.lifetime)
+            routes = value["routes"]
+        elif args.action == "provision-public-card":
+            route = store.provision_fixed(args.route, args.bytes, args.lifetime)
+            routes = [route]
+            value = {"version": 1, "type": "cvt-public-card-route",
+                     "route": route, "objectBytes": args.bytes}
+        else:
+            route = store.provision(args.bytes, args.lifetime)
+            publish_allocation(store, [route], args.output, lambda: route + "\n")
+            return
+        publish_allocation(store, routes, args.output,
+                           lambda: json.dumps(value, separators=(",", ":")) + "\n")
 
 
 if __name__ == "__main__":

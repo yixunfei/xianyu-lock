@@ -247,7 +247,13 @@ mixin CryptoTransactionalWriterWriteNew on CryptoTransactionalWriterIo {
         ToolboxCryptoFileWriteError.targetAlreadyExists,
         'Output file already exists.',
       );
-    } on FileSystemException {
+    } on FileSystemException catch (error) {
+      if (error.osError?.errorCode == 12) {
+        throw const ToolboxCryptoFileWriteException(
+          ToolboxCryptoFileWriteError.outputCannotBeCreated,
+          'This destination cannot publish a new file. Choose another volume.',
+        );
+      }
       throw const ToolboxCryptoFileWriteException(
         ToolboxCryptoFileWriteError.commitIndeterminate,
         'Output commit could not be confirmed; inspect it before retrying.',

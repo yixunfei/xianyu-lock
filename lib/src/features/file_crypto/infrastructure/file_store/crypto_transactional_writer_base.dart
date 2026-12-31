@@ -17,11 +17,13 @@ abstract class CryptoTransactionalWriterBase {
   CryptoTransactionalWriterBase({
     this.beforePendingOpenForTesting,
     this.beforeCommitForTesting,
+    this.beforeDisplacementForTesting,
     this.afterChunkWrittenForTesting,
   });
 
   final FutureOr<void> Function(File pending)? beforePendingOpenForTesting;
   final FutureOr<void> Function(File pending)? beforeCommitForTesting;
+  final void Function(File target)? beforeDisplacementForTesting;
   final FutureOr<void> Function(int persistedBytes)?
   afterChunkWrittenForTesting;
 

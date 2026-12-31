@@ -47,6 +47,11 @@ class RendezvousTests(unittest.TestCase):
         peer = credentials["peerToken"]
         first = b"{\"signed\":\"creator\"}"
         second = b"{\"signed\":\"peer\"}"
+        for invalid_type in (b"", b"application/json"):
+            headers = self.headers(content_type=invalid_type, token=creator, length=len(first))
+            with self.assertRaises(RendezvousError) as rejected:
+                dispatch(self.store, Request("PUT", f"/v1/rooms/{route}/offer", headers, first))
+            self.assertEqual(rejected.exception.status, 415)
         put = Request("PUT", f"/v1/rooms/{route}/offer", self.headers(content_type=b"application/octet-stream", token=creator, length=len(first)), first)
         self.assertEqual(dispatch(self.store, put)[0], 204)
         get = Request("GET", f"/v1/rooms/{route}/offer", self.headers(token=peer), b"")

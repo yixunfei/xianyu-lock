@@ -87,7 +87,7 @@ final class MethodChannelSecureBlePlatformAdapter
     }
     final copied = <Uint8List>[];
     for (final frame in frames) {
-      if (frame.length <= 34 || frame.length > 514) {
+      if (frame.length <= 34 || frame.length > SecureBleLimits.maxFrameBytes) {
         throw ArgumentError.value(frame.length, 'frame.length');
       }
       copied.add(Uint8List.fromList(frame));
@@ -170,10 +170,13 @@ final class MethodChannelSecureBlePlatformAdapter
       throw ArgumentError.value(timeout, 'timeout');
     }
     await requestPermission(receive: true);
+    // Reserve part of the caller's budget for native cleanup and delivery.
+    final millis = timeout.inMilliseconds;
+    final reserve = (millis ~/ 5).clamp(0, 500);
     final raw = await _channel
         .invokeMethod<Object?>('receiveFrames', <String, Object?>{
           'protocolVersion': protocolVersion,
-          'timeoutMillis': timeout.inMilliseconds,
+          'timeoutMillis': millis - reserve,
         })
         .timeout(timeout);
     if (raw is! List<Object?> || raw.length > 1024) {
@@ -183,7 +186,7 @@ final class MethodChannelSecureBlePlatformAdapter
     for (final value in raw) {
       if (value is! Uint8List ||
           value.length <= 34 ||
-          value.length > 480 + 34) {
+          value.length > SecureBleLimits.maxFrameBytes) {
         throw StateError('BLE receive frame is malformed.');
       }
       frames.add(Uint8List.fromList(value));

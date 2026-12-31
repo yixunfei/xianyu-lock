@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -34,6 +35,7 @@ void main() {
   _registerAsymmetricKeyRepositoryNameConflictTest();
   _registerAsymmetricKeyRepositoryConflictRetryTest();
   _registerAsymmetricKeyRepositoryPendingWriteSafetyTests();
+  _registerConcurrentCatalogReadTest();
   _registerAsymmetricKeyRepositoryCatalogRecoveryTest();
   _registerAsymmetricKeyRepositoryTransactionRecoveryTests();
   _registerCurrentKeyCatalogTests();
@@ -460,6 +462,50 @@ void _registerAsymmetricKeyRepositoryPendingWriteSafetyTests() {
   );
 }
 
+void _registerConcurrentCatalogReadTest() {
+  test(
+    'a second repository cannot restore the old index during publication',
+    () async {
+      final generated = NativeAsymmetricKeyTestFixture.generate(
+        algorithm: ToolboxCryptoAsymmetricAlgorithm.ec,
+      );
+      addTearDown(generated.dispose);
+      final record = await repository.importPublicKey(
+        displayName: 'Original',
+        publicKeyPem: generated.publicKeyText,
+      );
+      final entered = Completer<void>();
+      final reader = ToolboxAsymmetricKeyRepository(
+        directoryProvider: () async {
+          if (!entered.isCompleted) entered.complete();
+          return temporaryDirectory;
+        },
+      );
+      late Future<List<ToolboxAsymmetricKeyRecord>> listing;
+      final writer = ToolboxAsymmetricKeyRepository(
+        directoryProvider: () async => temporaryDirectory,
+        afterBackupForTesting: (file) async {
+          expect(await file.exists(), isFalse);
+          listing = reader.list();
+          await entered.future;
+          await Future<void>.delayed(Duration.zero);
+          expect(await file.exists(), isFalse);
+        },
+      );
+      await writer.rename(
+        fingerprint: record.fingerprint,
+        displayName: 'Updated',
+      );
+      expect((await listing).single.displayName, 'Updated');
+      expect((await repository.list()).single.displayName, 'Updated');
+      expect(
+        await reader.loadPublicKey(record.fingerprint),
+        generated.publicKeyText,
+      );
+    },
+  );
+}
+
 void _registerAsymmetricKeyRepositoryCatalogRecoveryTest() {
   test(
     'restores the previous catalog after an interrupted replacement',
@@ -530,6 +576,12 @@ void _registerAsymmetricKeyRepositoryTransactionRecoveryTests() {
           generated.publicKeyFingerprint,
         );
         expect(await privateFile.exists(), isFalse);
+        expect(
+          await File(
+            privateFile.path.replaceFirst('.private.pem', '.public.pem'),
+          ).exists(),
+          isFalse,
+        );
 
         final retried = await repository.importPrivateKeyHandle(
           displayName: 'Retryable key',

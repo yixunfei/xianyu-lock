@@ -113,6 +113,7 @@ def _content_type(headers: dict[bytes, bytes], expected: bytes) -> None:
 
 def dispatch(store: RendezvousStore, request: Request) -> tuple[int, bytes, str]:
     if request.method == "GET" and request.path == "/v1/status":
+        store.check_health()
         return 204, b"", "application/octet-stream"
     if request.method == "POST" and request.path == "/v1/rooms":
         _content_type(request.headers, b"application/json")

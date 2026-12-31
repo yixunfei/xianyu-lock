@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:cipher_vault_toolbox/src/services/file_crypto_stream/file_crypto_stream_decryption.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_crypto_service.dart';
 import 'package:cipher_vault_toolbox/src/services/toolbox_security_work_admission_controller.dart';
 import 'package:cipher_vault_toolbox/src/ui/pages/toolbox_crypto_security_test_api.dart';
@@ -10,6 +12,39 @@ import 'support/native_credential_test_support.dart';
 const int _mib = 1024 * 1024;
 
 void main() {
+  test(
+    'plaintext is wiped even if the first post-decrypt checkpoint expires',
+    () async {
+      const limit = Duration(seconds: 5);
+      var elapsed = Duration.zero;
+      final budget = ToolboxCryptoOperationBudget.forTesting(
+        maximumElapsed: limit,
+        maximumAsyncWait: limit,
+        elapsed: () => elapsed,
+      );
+      final writes = <int>[];
+      for (final expired in [false, true]) {
+        final chunk = Uint8List.fromList([1, 2, 3]);
+        if (expired) elapsed = limit;
+        final result = consumeFileCryptoPlainChunk(chunk, budget, (
+          bytes,
+        ) async {
+          writes.addAll(bytes);
+        });
+        if (expired) {
+          await expectLater(
+            result,
+            throwsA(isA<ToolboxCryptoResourceException>()),
+          );
+        } else {
+          await result;
+        }
+        expect(chunk, [0, 0, 0]);
+        expect(writes, [1, 2, 3]);
+      }
+    },
+  );
+
   _registerFixedTargetMiBParserAcceptsOnlyInclusiveBoundaryValues();
 
   _registerFixedTargetMiBParserRejectsMalformedAndOutOfRangeInput();

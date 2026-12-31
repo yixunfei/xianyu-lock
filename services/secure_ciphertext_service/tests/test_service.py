@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 from contextlib import closing
+import json
 import sqlite3
 import ssl
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,10 +19,45 @@ from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
+from online_card_store import OnlineCardStore
 from protocol import RequestError, parse_headers
-from server import CiphertextService, storage_status
+from relay_cli import relay_path
+from relay_store import RelayStore
+from server import CiphertextService, maintain_expiry, storage_status
 from store import CiphertextStore, route_digest
 from listener import BoundedTlsListener
+
+
+class OfflinePublicationTests(unittest.TestCase):
+    def test_failed_publication_releases_quota_and_allows_same_path(self):
+        from store import publish_allocation
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "data.sqlite3"
+            target = path.with_name("route")
+            store = CiphertextStore(path)
+            route = store.provision(8, 60)
+            with patch("store.os.fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                publish_allocation(store, [route], target, lambda: route)
+            self.assertFalse(target.exists())
+            store.provision_fixed(route, 8, 60)
+            publish_allocation(store, [route], target, lambda: route)
+            other = store.provision(8, 60)
+            with self.assertRaises(FileExistsError):
+                publish_allocation(store, [other], target, lambda: other)
+            self.assertEqual(target.read_text(), route)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM slots").fetchone(), (1,))
+
+    def test_concurrent_first_open(self):
+        from threading import Barrier
+        for owner in (CiphertextStore, RelayStore, OnlineCardStore):
+            with tempfile.TemporaryDirectory() as directory:
+                barrier = Barrier(2)
+                def open_store(_):
+                    barrier.wait(3)
+                    return owner(Path(directory) / "first.db")
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    self.assertEqual(len(list(pool.map(open_store, range(2)))), 2)
 
 
 class StoreTests(unittest.TestCase):
@@ -50,9 +88,102 @@ class StoreTests(unittest.TestCase):
 
     def test_local_storage_status_reports_only_capacity_and_timing(self):
         status = storage_status(self.path, "slots")
-        self.assertEqual(set(status), {"bytes", "read_ms"})
+        self.assertEqual(set(status), {"bytes", "read_ms", "expired_bodies", "expired_bytes", "oldest_expiry"})
+        self.assertIsNone(status["oldest_expiry"])
         self.assertGreaterEqual(status["bytes"], self.path.stat().st_size)
         self.assertGreaterEqual(status["read_ms"], 0)
+
+    def test_storage_status_respects_legacy_and_persisted_clocks_without_writing(self):
+        for mode in ("missing", "empty", "normal", "rollback"):
+            with self.subTest(mode=mode):
+                path = self.path.with_name(f"{mode}.sqlite3")
+                store = CiphertextStore(path)
+                with patch("store.time.time", return_value=100):
+                    for lifetime in (10, 60):
+                        route = store.provision(4, lifetime)
+                        self.assertEqual(store.transact("PUT", route, b"test")[0], 201)
+                with closing(sqlite3.connect(path)) as db, db:
+                    if mode == "missing":
+                        db.execute("DROP TABLE service_clock")
+                    elif mode == "empty":
+                        db.execute("DELETE FROM service_clock")
+                    elif mode == "rollback":
+                        db.execute("UPDATE service_clock SET floor=110")
+                original = path.read_bytes()
+                with patch("server.time.time", return_value=90 if mode == "rollback" else 110):
+                    status = storage_status(path, "slots")
+                self.assertEqual(status["expired_bodies"], 1)
+                self.assertEqual(status["expired_bytes"], 4)
+                self.assertEqual(status["oldest_expiry"], 110)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_storage_status_budget_includes_optional_online_store_and_sidecars(self):
+        def monitor(budget, expected_code):
+            result = subprocess.run(
+                [sys.executable, "-B", str(SOURCE / "server.py"), "--store", str(self.path),
+                 "storage-status", "--max-bytes", str(budget), "--max-read-ms", "30000"],
+                capture_output=True, timeout=15,
+            )
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(result.returncode, expected_code)
+            return json.loads(result.stdout)
+
+        RelayStore(relay_path(self.path))
+        online = Path(f"{self.path}.online")
+        legacy = monitor(1 << 30, 0)
+        self.assertEqual(set(legacy), {"mailbox", "relay"})
+        self.assertFalse(online.exists())
+        previous = sum(store["bytes"] for store in legacy.values())
+
+        # Keep a committed WAL and its shared-memory index open during the checks.
+        with closing(OnlineCardStore(online).connect()) as db:
+            db.execute("INSERT INTO entries(route,owner,expires,state,body) "
+                       "VALUES(randomblob(32),randomblob(32),?,1,zeroblob(4))", (int(time.time()) + 60,))
+            sizes = [Path(f"{online}{suffix}").stat().st_size for suffix in ("", "-wal", "-shm")]
+            self.assertGreater(min(sizes), 0)
+            total = previous + sum(sizes)
+            status = monitor(total - 1, 1)
+            self.assertEqual(set(status), {"mailbox", "relay", "online"})
+            self.assertEqual(set(status["online"]), {"bytes", "read_ms"})
+            self.assertEqual(status["online"]["bytes"], sum(sizes))
+            self.assertGreaterEqual(status["online"]["read_ms"], 0)
+            monitor(total, 0)
+
+    def test_background_expiry_drains_multiple_batches_after_provisioning_stops(self):
+        async def drain():
+            stop = asyncio.Event()
+            task = asyncio.create_task(maintain_expiry(self.store, stop))
+            try:
+                async with asyncio.timeout(10):
+                    while storage_status(self.path, "slots")["expired_bodies"]:
+                        await asyncio.sleep(0.02)
+            finally:
+                stop.set()
+                await task
+
+        self.assertEqual(self.store.transact("PUT", self.route, b"live")[0], 201)
+        start = int(time.time()) + 120
+        with patch("store.time.time", return_value=start) as clock:
+            # Keep a long-lived, readable slot alongside the expired batches.
+            active = self.store.provision(4, 60)
+            self.assertEqual(self.store.transact("PUT", active, b"live")[0], 201)
+            for _ in range(3):
+                routes = self.store.provision_batch([80] * 512, 1)
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("UPDATE slots SET state=1, body=zeroblob(size) WHERE state=0")
+                clock.return_value += 2
+            status = storage_status(self.path, "slots")
+            self.assertEqual(status["expired_bodies"], 1024)
+            self.assertEqual(status["expired_bytes"], 1024 * 80)
+            self.assertEqual(status["oldest_expiry"], start + 3)
+            self.assertTrue(self.store.sweep_expired(budget_seconds=0))
+            self.assertEqual(storage_status(self.path, "slots")["expired_bodies"], 992)
+            asyncio.run(drain())
+            self.assertEqual(storage_status(self.path, "slots")["expired_bytes"], 0)
+            self.assertEqual(self.store.transact("GET", active), (200, b"live"))
+            self.assertEqual(self.store.transact("PUT", routes[-1], bytes(80))[0], 410)
+            with self.assertRaises(ValueError):
+                self.store.provision_fixed(routes[-1], 80, 60)
 
     def test_competing_writers_publish_only_one_exact_object(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:

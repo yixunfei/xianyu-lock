@@ -256,10 +256,10 @@ final class AuthenticatorV1Session {
     if (account.type != AuthenticatorV1Type.totp) {
       throw ArgumentError.value(account.type, 'account.type');
     }
-    final unixSeconds = timestamp.toUtc().millisecondsSinceEpoch ~/ 1000;
-    if (unixSeconds < 0) {
+    if (timestamp.microsecondsSinceEpoch < 0) {
       throw ArgumentError.value(timestamp, 'timestamp');
     }
+    final unixSeconds = timestamp.toUtc().millisecondsSinceEpoch ~/ 1000;
     return _generate(account, unixSeconds ~/ account.periodSeconds!);
   }
 
@@ -306,15 +306,10 @@ final class AuthenticatorV1Session {
       account._id,
       PasswordVaultV1RecordField.secret,
     );
-    final issuer = account.hasIssuer
-        ? _inner.revealField(account._id, PasswordVaultV1RecordField.title)
-        : null;
-    final accountName = _inner.revealField(
-      account._id,
-      PasswordVaultV1RecordField.username,
-    );
-    CryptoNativeCredentialHandle? code;
+    CryptoNativeCredentialHandle? issuer, accountName, code;
     try {
+      issuer = retainIssuerForUpdate(account);
+      accountName = retainAccountNameForUpdate(account);
       code = CryptoNative.hotpCredential(
         base32Secret: seed,
         algorithm: account.algorithm,
@@ -341,7 +336,7 @@ final class AuthenticatorV1Session {
       return result;
     } finally {
       code?.dispose();
-      accountName.dispose();
+      accountName?.dispose();
       issuer?.dispose();
       seed.dispose();
     }

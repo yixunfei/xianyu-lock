@@ -30,8 +30,6 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to confirm vault operations and unlock the factor for key files and password derivation.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Scan authenticator QR codes locally. Camera frames are not saved by this app.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to a device you select on the local network and exchange encrypted communication messages.</string>
 	<key>NSBonjourServices</key>

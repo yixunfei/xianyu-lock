@@ -8,6 +8,7 @@ void main() {
   group('ToolboxImageUpscaleService', () {
     _registerUpscalesByRatioAndEncodesPNG();
 
+    _canvasColors();
     _registerEdgeCanvasModeExtendsBorderPixels();
 
     _registerMirrorCanvasModeSamplesReflectedPixels();
@@ -457,4 +458,70 @@ int _rgbAt(img.Image image, int x, int y) {
 
 int _rgb(int r, int g, int b) {
   return (r << 16) | (g << 8) | b;
+}
+
+void _canvasColors() {
+  for (final format in [img.Format.uint8, img.Format.uint16]) {
+    for (final channels in [1, 2, 3, 4]) {
+      test('canvas preserves $format with $channels channels', () {
+        final input = img.Image(
+          width: 2,
+          height: 2,
+          format: format,
+          numChannels: channels,
+        );
+        final max = input.maxChannelValue.toInt();
+        final middle = (max + 1) ~/ 2;
+        final alpha = max ~/ 3;
+        for (final pixel in input) {
+          pixel.setRgba(middle, 0, max, alpha);
+        }
+        final bytes = img.encodePng(input);
+        for (final mode in ToolboxImageUpscaleCanvasMode.values) {
+          final output = img.decodePng(
+            ToolboxImageUpscaleService.process(
+              ToolboxImageUpscaleRequest(
+                sourceBytes: bytes,
+                mode: ToolboxImageUpscaleMode.canvas,
+                targetWidth: 4,
+                targetHeight: 4,
+                canvasMode: mode,
+                canvasRgb: 0x123456,
+              ),
+            ).bytes,
+          )!;
+          final center = output.getPixel(1, 1);
+          expect(
+            [center.r, center.g, center.b, center.a],
+            [
+              middle,
+              channels <= 2 ? middle : 0,
+              channels <= 2 ? middle : max,
+              channels == 2 || channels == 4 ? alpha : max,
+            ],
+          );
+          for (final x in [0, 3]) {
+            for (final y in [0, 3]) {
+              final edge = output.getPixel(x, y);
+              if (mode == ToolboxImageUpscaleCanvasMode.transparent) {
+                expect(edge.a, 0);
+              } else if (mode == ToolboxImageUpscaleCanvasMode.solid) {
+                expect([
+                  edge.r,
+                  edge.g,
+                  edge.b,
+                  edge.a,
+                ], [18, 52, 86, 255].map((v) => v * max ~/ 255));
+              } else {
+                expect(
+                  [edge.r, edge.g, edge.b, edge.a],
+                  [center.r, center.g, center.b, center.a],
+                );
+              }
+            }
+          }
+        }
+      });
+    }
+  }
 }

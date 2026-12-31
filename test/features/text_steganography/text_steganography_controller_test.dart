@@ -170,6 +170,7 @@ void _registerTextSteganographyDecodeControllerTests() {
         controller.dispose();
       });
       await _import(controller, _carriers(TextSteganographyBucket.medium));
+      controller.setBucket(TextSteganographyBucket.large);
       controller.setMode(TextSteganographyMode.decode);
 
       await controller.decode();
@@ -182,6 +183,8 @@ void _registerTextSteganographyDecodeControllerTests() {
       controller.handleLifecycleInactive();
       expect(restored.disposed, isFalse);
       expect(restored.duplicates.first.disposed, isTrue);
+      controller.setMode(TextSteganographyMode.encode);
+      expect(controller.state.bucket, TextSteganographyBucket.large);
       expect(session.disposeCalls, 1);
       expect(controller.state.decodedPayloadAvailable, isFalse);
     },

@@ -58,22 +58,22 @@ state-machine-api = [
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"], optional = true }
 cipher-vault-secure-comm-core = { version = "=0.1.0", path = "../../rust/secure_comm_core", optional = true }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"], optional = true }
-getrandom = { version = "=0.4.3", default-features = false, optional = true }
+getrandom = { version = "=0.4.4", default-features = false, optional = true }
 hkdf = { version = "=0.13.0", default-features = false, optional = true }
 hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"], optional = true }
-hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "x25519", "chacha"], optional = true }
-openmls = { version = "=0.9.0", default-features = false, optional = true }
+hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "chacha"], optional = true }
+openmls = { version = "=0.9.2", default-features = false, optional = true }
 openmls_memory_storage = { version = "=0.6.0", optional = true }
 openmls_sqlite_storage = { version = "=0.3.0", optional = true }
 openmls_traits = { version = "=0.6.0", optional = true }
 tls_codec = { version = "=0.5.0", default-features = false, features = ["derive", "mls"], optional = true }
 libp2p = { version = "=0.57.1", default-features = false, features = ["quic", "noise", "relay", "rendezvous", "request-response", "tokio", "yamux"], optional = true }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"], optional = true }
-serde = { version = "=1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "=1.0.157", optional = true }
-sha2 = { version = "=0.11.0", default-features = false, optional = true }
-thiserror = { version = "=2.0.20", optional = true }
-zeroize = { version = "=1.9.0", optional = true }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.158", optional = true }
+sha2 = { version = "=0.11.3", default-features = false, optional = true }
+thiserror = { version = "=2.0.28", optional = true }
+zeroize = { version = "=1.9.2", optional = true }
 
 [workspace]
 resolver = "2"

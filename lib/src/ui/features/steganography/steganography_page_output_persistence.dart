@@ -150,7 +150,6 @@ mixin SteganographyPageOutputPersistence<
       });
     } finally {
       steganographyFinishStegoSaveLease(saveLease);
-      if (mounted) setState(() => steganographyBusy = false);
     }
   }
 

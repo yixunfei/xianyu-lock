@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'asymmetric_key_management_dialogs.dart';
 import 'asymmetric_page_base.dart';
@@ -105,17 +106,20 @@ mixin AsymmetricPageManagement<TConfig extends AsymmetricPageConfig>
       spacing: 8,
       runSpacing: 8,
       children: <Widget>[
-        FilledButton.icon(
-          key: const ValueKey<String>('crypto_asymmetric_import_file_button'),
-          onPressed: asymmetricBusy ? null : asymmetricImportManagedKeyFromFile,
-          icon: const Icon(Icons.file_open_rounded),
-          label: Text(
-            cryptoToolText(
-              context,
-              'toolbox.crypto.asymmetric.import_file_button',
+        if (!kIsWeb && !Platform.isIOS)
+          FilledButton.icon(
+            key: const ValueKey<String>('crypto_asymmetric_import_file_button'),
+            onPressed: asymmetricBusy
+                ? null
+                : asymmetricImportManagedKeyFromFile,
+            icon: const Icon(Icons.file_open_rounded),
+            label: Text(
+              cryptoToolText(
+                context,
+                'toolbox.crypto.asymmetric.import_file_button',
+              ),
             ),
           ),
-        ),
         OutlinedButton.icon(
           key: const ValueKey<String>('crypto_asymmetric_import_text_button'),
           onPressed: asymmetricBusy ? null : asymmetricImportManagedKeyFromText,
@@ -187,25 +191,33 @@ mixin AsymmetricPageManagement<TConfig extends AsymmetricPageConfig>
   }
 
   @override
-  Future<void> asymmetricReloadManagedKeys({
+  Future<bool> asymmetricReloadManagedKeys({
     String? preferredFingerprint,
   }) async {
     final epoch = asymmetricOperationEpoch.capture();
     try {
       final records = await asymmetricKeyRepository.list();
       if (!asymmetricIsOperationCurrent(epoch) || !asymmetricAccessUnlocked) {
-        return;
+        return false;
+      }
+      if (preferredFingerprint != null &&
+          !records.any((item) => item.fingerprint == preferredFingerprint)) {
+        throw const ToolboxCryptoException(
+          'Managed key is missing from the catalog.',
+        );
       }
       _adoptManagedKeys(records, preferredFingerprint: preferredFingerprint);
+      return true;
     } catch (error) {
       if (!asymmetricIsOperationCurrent(epoch) || !asymmetricAccessUnlocked) {
-        return;
+        return false;
       }
       asymmetricSetError(
         'toolbox.crypto.asymmetric.management_failed',
         error,
         operationEpoch: epoch,
       );
+      return false;
     }
   }
 
@@ -303,6 +315,12 @@ mixin AsymmetricPageManagement<TConfig extends AsymmetricPageConfig>
           confirmation: false,
         );
         if (credential == null) {
+          if (asymmetricIsOperationCurrent(operationEpoch)) {
+            setState(() {
+              asymmetricBusy = false;
+              asymmetricStatusMessage = null;
+            });
+          }
           return;
         }
         handle = await asymmetricKeyRepository.loadEncryptedPrivateKeyHandle(

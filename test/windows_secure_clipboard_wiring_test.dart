@@ -47,6 +47,11 @@ void main() {
 
     final secureSecret = _read('windows/runner/secure_secret_channel.cpp');
     expect(secureSecret, contains('clipboard_lease_.Write'));
+    expect(
+      secureSecret,
+      contains('clipboard_lease_.FinishCredentialWrite(clipboard_outcome)'),
+    );
+    expect(secureSecret, contains('outcome.status = "clipboardUnconfirmed"'));
     expect(secureSecret, contains('ClearCredentialClipboard'));
     expect(secureSecret, isNot(contains('class SecureClipboardLease')));
   });

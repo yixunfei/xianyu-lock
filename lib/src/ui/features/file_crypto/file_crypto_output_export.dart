@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/io/selected_file_commit.dart';
 import 'file_crypto_export_contracts.dart';
 import 'file_crypto_export_transaction.dart';
 import 'file_crypto_page_dependencies.dart';
@@ -145,6 +146,7 @@ Future<ToolboxPickerSavePathResult> resolveFileCryptoTemporaryExportTarget({
   return ToolboxPickerSavePathResult(
     outcome: ToolboxPickerSavePathOutcome.selected,
     path: normalizedTarget,
+    automatic: true,
   );
 }
 
@@ -180,10 +182,16 @@ Future<FileCryptoExportCopyResult> scheduleFileCryptoExportCopy({
   required String expectedSha256,
   required ToolboxSecurityWorkCancellationToken cancellationToken,
   bool normalizePrivateTimestamps = false,
+  bool allowReplacement = true,
   FileCryptoExportHooksForTesting? hooks,
   FutureOr<void> Function(FileCryptoExportCopyResultForTesting result)?
   disposeCancelledResultForTesting,
 }) async {
+  final selection = await SelectedFileCommit.reserve(
+    File(targetPath).absolute,
+    allowReplacement:
+        allowReplacement && !Platform.isAndroid && !Platform.isIOS,
+  );
   FileCryptoExportCopyResult? committedAfterCancellation;
   try {
     return await controller.schedule<FileCryptoExportCopyResult>(
@@ -191,14 +199,22 @@ Future<FileCryptoExportCopyResult> scheduleFileCryptoExportCopy({
         operationId: nextFileCryptoAdmissionOperationId('export-copy'),
       ),
       cancellationToken: cancellationToken,
-      body: () => copyFileCryptoOutputBounded(
-        sourcePath: sourcePath,
-        targetPath: targetPath,
-        expectedSha256: expectedSha256,
-        normalizePrivateTimestamps: normalizePrivateTimestamps,
-        cancellationToken: cancellationToken,
-        hooks: hooks,
-      ),
+      body: () async {
+        await selection.fingerprint(() {
+          if (cancellationToken.isCancelled) {
+            throw const ToolboxSecurityWorkCancelledException();
+          }
+        });
+        return copyFileCryptoOutputBounded(
+          selection: selection,
+          sourcePath: sourcePath,
+          targetPath: targetPath,
+          expectedSha256: expectedSha256,
+          normalizePrivateTimestamps: normalizePrivateTimestamps,
+          cancellationToken: cancellationToken,
+          hooks: hooks,
+        );
+      },
       disposeCancelledResult: (cancelledResult) async {
         if (cancelledResult.committed) {
           // A rename that really completed is an irreversible success even if
@@ -223,5 +239,7 @@ Future<FileCryptoExportCopyResult> scheduleFileCryptoExportCopy({
       return committed;
     }
     rethrow;
+  } finally {
+    selection.releaseReservation();
   }
 }

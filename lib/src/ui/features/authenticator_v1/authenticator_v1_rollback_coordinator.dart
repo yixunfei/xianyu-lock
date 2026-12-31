@@ -7,6 +7,10 @@ import '../../shared/crypto_tool_widgets.dart';
 
 enum AuthenticatorV1RollbackTrust { trusted, degraded, readOnly, denied }
 
+final class AuthenticatorV1ConfirmationCancelled implements Exception {
+  const AuthenticatorV1ConfirmationCancelled();
+}
+
 final class AuthenticatorV1RollbackDecision {
   const AuthenticatorV1RollbackDecision({
     required this.trust,
@@ -73,15 +77,12 @@ final class AuthenticatorV1RollbackCoordinator {
       case ToolboxPasswordVaultRollbackVerdict.directForward:
         return _advance(identity);
       case ToolboxPasswordVaultRollbackVerdict.missing:
-        final accepted = await _confirm(
+        await confirmUnknownHistory(
           context: context,
-          titleKey: 'toolbox.crypto.otp.auth_rollback_missing_title',
-          bodyKey: 'toolbox.crypto.otp.auth_rollback_missing_body',
+          unavailable: false,
           candidate: identity,
         );
-        return accepted
-            ? _advance(identity)
-            : _decision(AuthenticatorV1RollbackTrust.denied, identity);
+        return _advance(identity);
       case ToolboxPasswordVaultRollbackVerdict.rollback:
       case ToolboxPasswordVaultRollbackVerdict.fork:
       case ToolboxPasswordVaultRollbackVerdict.gap:
@@ -100,19 +101,31 @@ final class AuthenticatorV1RollbackCoordinator {
           identity,
         );
       case ToolboxPasswordVaultRollbackVerdict.unavailable:
-        final accepted = await _confirm(
+        await confirmUnknownHistory(
           context: context,
-          titleKey: 'toolbox.crypto.otp.auth_rollback_unavailable_title',
-          bodyKey: 'toolbox.crypto.otp.auth_rollback_unavailable_body',
+          unavailable: true,
           candidate: identity,
         );
-        return _decision(
-          accepted
-              ? AuthenticatorV1RollbackTrust.degraded
-              : AuthenticatorV1RollbackTrust.denied,
-          identity,
-        );
+        return _decision(AuthenticatorV1RollbackTrust.degraded, identity);
     }
+  }
+
+  Future<void> confirmUnknownHistory({
+    required BuildContext context,
+    required bool unavailable,
+    required ToolboxPasswordVaultRollbackAnchorIdentity candidate,
+  }) async {
+    final accepted = await _confirm(
+      context: context,
+      titleKey: unavailable
+          ? 'toolbox.crypto.otp.auth_rollback_unavailable_title'
+          : 'toolbox.crypto.otp.auth_rollback_missing_title',
+      bodyKey: unavailable
+          ? 'toolbox.crypto.otp.auth_rollback_unavailable_body'
+          : 'toolbox.crypto.otp.auth_rollback_missing_body',
+      candidate: candidate,
+    );
+    if (!accepted) throw const AuthenticatorV1ConfirmationCancelled();
   }
 
   Future<AuthenticatorV1RollbackDecision> synchronizeCommitted({
@@ -159,7 +172,7 @@ final class AuthenticatorV1RollbackCoordinator {
   Future<bool> confirmDegradedAction(BuildContext context) => _confirm(
     context: context,
     titleKey: 'toolbox.crypto.otp.auth_rollback_unavailable_title',
-    bodyKey: 'toolbox.crypto.otp.auth_rollback_unavailable_body',
+    bodyKey: 'toolbox.crypto.otp.auth_trust_unavailable_banner',
   );
 
   Future<AuthenticatorV1RollbackDecision> _advance(

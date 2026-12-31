@@ -16,71 +16,118 @@ abstract final class SecureCommunicationSendCatalog {
     }
     final decoded = jsonDecode(text);
     if (decoded is! Map ||
-        decoded.length != 3 ||
-        decoded['version'] != 1 ||
         decoded['records'] is! List ||
         (decoded['records'] as List).length > maxRecords) {
       throw const FormatException('Invalid send catalog.');
     }
+    final history = switch (decoded['version']) {
+      1 when decoded.length == 3 => <ArchivedSend>[],
+      2
+          when decoded.length == 4 &&
+              decoded['history'] is List &&
+              (decoded['history'] as List).isNotEmpty &&
+              (decoded['history'] as List).length <= maxHistory =>
+        (decoded['history'] as List).map(ArchivedSend.fromJson).toList(),
+      _ => throw const FormatException('Invalid send catalog version.'),
+    };
     final records = (decoded['records'] as List)
         .map(SecureCommunicationSendRecord.fromJson)
         .toList();
-    if (decoded['checksum'] != _checksum(records)) {
+    if (decoded['checksum'] != _checksum(_body(records, history))) {
       throw const FormatException('Send catalog checksum mismatch.');
     }
-    _validateIdentities(records);
-    return List.unmodifiable(records);
+    _validateIdentities(records, history);
+    return SendRecordSnapshot(records, history);
   }
 
+  static const maxHistory = 32768;
+
   static String encode(List<SecureCommunicationSendRecord> records) {
-    if (records.length > maxRecords) {
-      throw StateError('Send catalog capacity reached.');
-    }
-    _validateIdentities(records);
-    final text = jsonEncode({
-      'version': 1,
-      'records': records.map((value) => value.toJson()).toList(),
-      'checksum': _checksum(records),
-    });
+    final active = records.toList();
+    final history = SendRecordSnapshot.historyOf(records).toList();
+    _validateIdentities(active, history);
     final receiptReserve =
-        records
+        active
             .where(
-              (value) =>
-                  value.status != SecureCommunicationSendRecordStatus.accepted,
+              (r) => r.status != SecureCommunicationSendRecordStatus.accepted,
             )
             .length *
         8192;
-    if (utf8.encode(text).length > maxBytes - receiptReserve) {
-      throw StateError('Send catalog capacity reached.');
-    }
-    return text;
-  }
-
-  static void _validateIdentities(List<SecureCommunicationSendRecord> records) {
-    if (records.map((value) => value.logicalOperationId).toSet().length !=
-            records.length ||
-        records.map((value) => value.artifactDigest).toSet().length !=
-            records.length ||
-        records.map((value) => value.attemptId).toSet().length !=
-            records.length) {
-      throw const FormatException('Duplicate send records.');
-    }
-    final operations = records
-        .map((value) => value.transportOperationId)
-        .whereType<String>()
-        .toList();
-    if (operations.toSet().length != operations.length) {
-      throw const FormatException('Duplicate transport operations.');
+    while (true) {
+      if (active.length <= maxRecords) {
+        final body = _body(active, history);
+        final text = jsonEncode({
+          'version': history.isEmpty ? 1 : 2,
+          ...body,
+          'checksum': _checksum(body),
+        });
+        if (utf8.encode(text).length <= maxBytes - receiptReserve) return text;
+      }
+      final index = active.indexWhere(
+        (r) => r.status == SecureCommunicationSendRecordStatus.accepted,
+      );
+      if (index < 0 || history.length >= maxHistory) {
+        throw StateError('Send catalog capacity reached.');
+      }
+      history.add(ArchivedSend.accepted(active.removeAt(index)));
     }
   }
 
-  static String _checksum(List<SecureCommunicationSendRecord> records) => crypto
-      .sha256
+  static Map<String, Object> _body(
+    List<SecureCommunicationSendRecord> records,
+    List<ArchivedSend> history,
+  ) => {
+    'records': records.map((value) => value.toJson()).toList(),
+    if (history.isNotEmpty) 'history': history.map((v) => v.toJson()).toList(),
+  };
+
+  static void _validateIdentities(
+    List<SecureCommunicationSendRecord> records,
+    List<ArchivedSend> history,
+  ) {
+    final ids = <String>{},
+        attempts = <String>{},
+        operations = <String>{},
+        artifacts = <String>{},
+        business = <String>{};
+    void claim(
+      String id,
+      String attempt,
+      String? operation,
+      String artifact,
+      String? origin,
+    ) {
+      if (!ids.add(id) ||
+          !attempts.add(attempt) ||
+          !artifacts.add(artifact) ||
+          (operation != null && !operations.add(operation)) ||
+          (origin != null && !business.add(origin))) {
+        throw const FormatException('Duplicate send records.');
+      }
+    }
+
+    for (final old in history) {
+      claim(old.id, old.attempt, old.transport, old.artifact, old.business);
+    }
+    for (final r in records) {
+      claim(
+        r.logicalOperationId,
+        r.attemptId,
+        r.transportOperationId,
+        r.artifactDigest,
+        r.nativeOrigin?.businessId,
+      );
+    }
+  }
+
+  static String _checksum(Map<String, Object> body) => crypto.sha256
       .convert(
         utf8.encode(
           jsonEncode({
-            'domain': 'cvt.secure-communication/send-catalog/v1',
-            'records': records.map((value) => value.toJson()).toList(),
+            'domain': body.containsKey('history')
+                ? 'cvt.secure-communication/send-catalog/v2'
+                : 'cvt.secure-communication/send-catalog/v1',
+            ...body,
           }),
         ),
       )

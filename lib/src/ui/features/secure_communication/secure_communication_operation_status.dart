@@ -2,6 +2,8 @@ import '../../../i18n/app_i18n.dart';
 
 import 'dart:async';
 
+import '../../../services/secure_communication_recorded_file_save.dart';
+
 import '../../../core/io/document_source_failure.dart';
 import '../../shared/crypto_picker/document_source_access.dart';
 import '../../../services/secure_communication_public_return_send.dart';
@@ -34,6 +36,22 @@ String? _rateLimitError(Object error, {required AppI18n i18n}) {
 }
 
 String? _publicCarrierError(Object error, {required AppI18n i18n}) {
+  if (error is DocumentSelectionFailure) {
+    return switch (error) {
+      DocumentSelectionFailure.busy => i18n.t(
+        'toolbox.crypto.secure_communication.status.document_busy',
+      ),
+      DocumentSelectionFailure.invalid => i18n.t(
+        'toolbox.crypto.secure_communication.status.document_invalid',
+      ),
+      DocumentSelectionFailure.unavailable => i18n.t(
+        'toolbox.crypto.secure_communication.status.document_unavailable',
+      ),
+      DocumentSelectionFailure.timeout => i18n.t(
+        'toolbox.crypto.file.error.source_picker_timeout',
+      ),
+    };
+  }
   if (error is ToolboxPublicShareCancelledException) {
     return i18n.t(
       'toolbox.crypto.secure_communication.status.public_carrier_cancelled',
@@ -56,6 +74,12 @@ String? _domainIssue(CommunicationOperationIssue error, AppI18n i18n) =>
     switch (error) {
       CommunicationOperationIssue.noPendingPairing => i18n.t(
         'toolbox.crypto.secure_communication.status.no_pending_pairing',
+      ),
+      CommunicationOperationIssue.inboxAlreadyProcessed => i18n.t(
+        'toolbox.crypto.secure_communication.status.processed',
+      ),
+      CommunicationOperationIssue.pickerTimeout => i18n.t(
+        'toolbox.crypto.file.error.source_picker_timeout',
       ),
       CommunicationOperationIssue.multiplePendingInbox => i18n.t(
         'toolbox.crypto.secure_communication.status.multiple_pending_inbox',

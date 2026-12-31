@@ -11,6 +11,53 @@ import tomllib
 import zipfile
 
 
+# Offline regression checks complement cargo-deny's live registry checks.
+_YANKED = {
+    "serde": {"1.0.229"},
+    "serde_core": {"1.0.229"},
+    "serde_derive": {"1.0.229"},
+    "pin-project-lite": {"0.2.17", "0.2.18"},
+}
+_PUB_MINIMUM = {"archive": (4, 8, 3), "image": (4, 15, 1)}
+
+
+def check_release_locks(root, build=None):
+    import yaml
+
+    cargo = (root / "rust/Cargo.lock").read_bytes()
+    pub = (root / "pubspec.lock").read_bytes()
+    if build is not None:
+        for key, name, data in (
+            ("cargoLockSha256", "rust/Cargo.lock", cargo),
+            ("lockfileSha256", "pubspec.lock", pub),
+            ("pubspecSha256", "pubspec.yaml", (root / "pubspec.yaml").read_bytes()),
+        ):
+            if hashlib.sha256(data).hexdigest() != build.get(key):
+                raise ValueError(f"Build provenance differs from {name}")
+    packages = tomllib.loads(cargo.decode("utf-8"))["package"]
+    for package in packages:
+        name, version = package["name"], package["version"]
+        if version in _YANKED.get(name, ()):
+            raise ValueError(f"Cargo.lock contains yanked {name} {version}")
+        # The 0.9.1 and 0.9.2 fixes are listed by the OpenMLS maintainers
+        # even when the advisory database used by the build lags behind.
+        if name == "openmls":
+            match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?", version)
+            if not match or tuple(map(int, match.groups())) < (0, 9, 2):
+                raise ValueError(f"Review Cargo.lock entry for OpenMLS {version}")
+    # A Pub package may share its name with a crate. Check the Pub lock
+    # directly without assuming that SBOM entries have ecosystem identifiers.
+    hosted = yaml.safe_load(pub)["packages"]
+    for name, minimum in _PUB_MINIMUM.items():
+        if name not in hosted:
+            continue
+        version = hosted[name]["version"]
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?", version)
+        if not match or tuple(map(int, match.groups())) < minimum:
+            raise ValueError(f"Review pubspec.lock entry for {name} {version}")
+    return packages
+
+
 def check_openssl_support(lock_path):
     packages = tomllib.loads(lock_path.read_text(encoding="utf-8"))["package"]
     for package in packages:
@@ -27,7 +74,7 @@ def check_openssl_support(lock_path):
             raise ValueError(f"Bundled OpenSSL {version} has ended public security support")
 
 
-def sqlcipher_version(root):
+def sqlcipher_versions(root):
     # Read the amalgamation selected by the locked package, including registry
     # replacements and vendored workspaces supported by Cargo.
     cwd = root / "rust"
@@ -37,13 +84,21 @@ def sqlcipher_version(root):
         "cargo", "metadata", "--offline", "--locked", "--format-version", "1",
         "--filter-platform", host,
     ], cwd=cwd))
-    package, = [pkg for pkg in metadata["packages"] if pkg["name"] == "sqlcipher-src"]
+    # The lock may also contain a different SQLCipher source for sqlite-wasm-rs.
+    # Only libsqlite3-sys's direct native dependency supplies this amalgamation.
+    by_id = {pkg["id"]: pkg for pkg in metadata["packages"]}
+    selected = {dep["pkg"] for node in metadata["resolve"]["nodes"]
+                if by_id[node["id"]]["name"] == "libsqlite3-sys" for dep in node["deps"]
+                if by_id[dep["pkg"]]["name"] == "sqlcipher-src"}
+    if len(selected) != 1:
+        raise ValueError("Expected one native SQLCipher source dependency")
+    package = by_id[selected.pop()]
     source = Path(package["manifest_path"]).parent / "sqlcipher" / "sqlcipher.c"
     with source.open(encoding="utf-8", errors="strict") as file:
         for line in file:
             match = re.fullmatch(r"#define CIPHER_VERSION_NUMBER ([0-9]+[.][0-9]+[.][0-9]+)\s*", line)
             if match:
-                return match.group(1)
+                return package["version"], match.group(1)
     raise ValueError("Cannot identify the SQLCipher version in the locked amalgamation")
 
 
@@ -76,14 +131,19 @@ def verify_sbom(path, provenance):
     else:
         raise ValueError("Expected a CycloneDX or SPDX JSON inventory")
     inventory = set(components)
-    lock_bytes = (root / "rust/Cargo.lock").read_bytes()
     build = json.loads(provenance.read_text(encoding="utf-8-sig"))
-    if hashlib.sha256(lock_bytes).hexdigest() != build["cargoLockSha256"]:
-        raise ValueError("Build provenance differs from the Rust lockfile")
-    lock = tomllib.loads(lock_bytes.decode("utf-8"))
-    required = {(p["name"], p["version"]) for p in lock["package"]
-                if p["name"] in {"libsqlite3-sys", "sqlcipher-src", "openssl-src", "rsa", "ml-dsa", "url", "quinn-udp", "curve25519-dalek", "ed25519-dalek"}}
-    required.update({("flutter", build["flutter"]["frameworkVersion"]), ("sqlcipher", sqlcipher_version(root))})
+    packages = check_release_locks(root, build)
+    # Existing inventories can omit OpenMLS, but any listed version must
+    # match the communication core selected by the application lock.
+    openmls = {p["version"] for p in packages if p["name"] == "openmls"}
+    if any(name == "openmls" and version not in openmls for name, version in inventory):
+        raise ValueError("OpenMLS version differs from the Rust lockfile")
+    source_version, cipher_version = sqlcipher_versions(root)
+    required = {(p["name"], p["version"]) for p in packages
+                if p["name"] in {"libsqlite3-sys", "openssl-src", "rsa", "ml-dsa", "url",
+                                 "quinn-udp", "curve25519-dalek", "ed25519-dalek"}}
+    required.update({("flutter", build["flutter"]["frameworkVersion"]),
+                     ("sqlcipher-src", source_version), ("sqlcipher", cipher_version)})
     if required - inventory:
         raise ValueError("SBOM lacks the actual Flutter, SQLCipher or locked Rust component versions")
     for name, version in required:
@@ -134,7 +194,9 @@ def verify_archive(archive, directory):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "openssl-support":
+    if sys.argv[1] == "release-locks":
+        check_release_locks(Path(__file__).resolve().parents[1])
+    elif sys.argv[1] == "openssl-support":
         try:
             check_openssl_support(Path(sys.argv[2]))
         except ValueError as error:

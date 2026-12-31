@@ -20,7 +20,8 @@ if ($FullValidation -and $SkipValidation) {
 }
 
 $root = Get-CvtProjectRoot
-$version = Get-CvtProjectVersion -ProjectRoot $root
+$version = Resolve-CvtBuildVersion -ProjectRoot $root -BuildName $BuildName -BuildNumber $BuildNumber -FlutterArgs $FlutterArgs
+$targetAbis = @(Get-CvtTargetAbis -FlutterArgs $FlutterArgs)
 $splitPerAbi = -not $UniversalApk
 
 Push-Location $root
@@ -76,13 +77,7 @@ try {
   if ($splitPerAbi) {
     $buildArguments += '--split-per-abi'
   }
-  if (-not [string]::IsNullOrWhiteSpace($BuildName)) {
-    $buildArguments += "--build-name=$($BuildName.Trim())"
-  }
-  if (-not [string]::IsNullOrWhiteSpace($BuildNumber)) {
-    $buildArguments += "--build-number=$($BuildNumber.Trim())"
-  }
-  $buildArguments += $FlutterArgs
+  $buildArguments += @(Get-CvtVersionedFlutterArgs -Version $version -FlutterArgs $FlutterArgs)
 
   $buildParams = @{
     Executable = 'flutter'
@@ -97,10 +92,13 @@ try {
     ProjectRoot = $root
     BuildMode = $BuildMode
     SplitPerAbi = $splitPerAbi
+    TargetAbis = $targetAbis
   }
   $sourceArtifacts = @(Get-CvtAndroidApkSources @sourceParams)
   Assert-CvtAndroidApkSignatures -Artifacts $sourceArtifacts
-  Assert-CvtAndroidTestPackage -Artifacts $sourceArtifacts
+  Assert-CvtApkVersion -Artifacts $sourceArtifacts -Version $version
+  Assert-CvtAndroidTestPackage -Artifacts $sourceArtifacts -TargetAbis $targetAbis
+  $evidence['version'] = $version
 
   $managedOutputRoot = Join-Path $root 'dist\android-test'
   $targetRoot = Join-Path $managedOutputRoot "$version\$BuildMode"

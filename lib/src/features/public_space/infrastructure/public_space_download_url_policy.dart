@@ -3,13 +3,14 @@ bool publicSpaceMatchesInitialUrl(
   required String host,
   required int pathSegments,
   bool allowSubdomains = false,
+  bool allowQuery = false,
 }) {
   final normalizedHost = uri.host.toLowerCase();
   final hostMatches =
       normalizedHost == host ||
       (allowSubdomains && normalizedHost.endsWith('.$host'));
   return hostMatches &&
-      publicSpaceIsSafeHttpsUri(uri, allowQuery: false) &&
+      publicSpaceIsSafeHttpsUri(uri, allowQuery: allowQuery) &&
       uri.pathSegments.length == pathSegments &&
       uri.pathSegments.every(_isSafePathSegment);
 }

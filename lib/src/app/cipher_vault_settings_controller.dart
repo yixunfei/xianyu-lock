@@ -125,7 +125,7 @@ _LoadedPreferences _decodeLoadedPreferences(Map<String, Object?> data) => (
   defaultPasswordVaultStrength: _enumByName(
     ToolboxPasswordVaultStrength.values,
     data['defaultPasswordVaultStrength'],
-    ToolboxPasswordVaultStrength.enhanced,
+    ToolboxPasswordVaultStrength.standard,
   ),
   quickModuleIds: data.containsKey('quickModuleIds')
       ? _dedupeStringList(data['quickModuleIds'])
@@ -177,7 +177,7 @@ class CipherVaultSettingsController extends ChangeNotifier {
   ToolboxSteganographyLocatorStrength _defaultSteganographyLocatorStrength =
       ToolboxSteganographyLocatorStrength.standard;
   ToolboxPasswordVaultStrength _defaultPasswordVaultStrength =
-      ToolboxPasswordVaultStrength.enhanced;
+      ToolboxPasswordVaultStrength.standard;
   List<String> _quickModuleIds = List<String>.of(defaultQuickModuleIds);
   Set<String> _collapsedHubSectionIds = <String>{};
   bool _usePlatformSecureAttemptStorage = false;
@@ -282,88 +282,83 @@ class CipherVaultSettingsController extends ChangeNotifier {
     _retainNonSensitiveStateOnBlur = loaded.retainNonSensitiveStateOnBlur;
   }
 
-  Future<void> setLanguage(CipherVaultLanguage language) =>
-      _queueSettingsOperation(() async {
-        if (_language == language) {
-          return;
-        }
-        _language = language;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> _saveChoice<T extends Enum>(
+    String name,
+    T value,
+    T Function() current,
+    void Function(T) apply,
+  ) => _queueSettingsOperation(() async {
+    if (current() == value) return true;
+    try {
+      await _settingsStore.write(
+        _settingsPayload(this, null)..[name] = value.name,
+      );
+    } on Object {
+      return false;
+    }
+    apply(value);
+    notifyListeners();
+    return true;
+  });
 
-  Future<void> setTheme(CipherVaultThemePreference theme) =>
-      _queueSettingsOperation(() async {
-        if (_theme == theme) {
-          return;
-        }
-        _theme = theme;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> setLanguage(CipherVaultLanguage language) => _saveChoice(
+    'language',
+    language,
+    () => _language,
+    (value) => _language = value,
+  );
 
-  Future<void> setAccentTheme(CipherVaultAccentTheme accentTheme) =>
-      _queueSettingsOperation(() async {
-        if (_accentTheme == accentTheme) {
-          return;
-        }
-        _accentTheme = accentTheme;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> setTheme(CipherVaultThemePreference theme) =>
+      _saveChoice('theme', theme, () => _theme, (value) => _theme = value);
 
-  Future<void> setDensity(CipherVaultDensity density) =>
-      _queueSettingsOperation(() async {
-        if (_density == density) {
-          return;
-        }
-        _density = density;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> setAccentTheme(CipherVaultAccentTheme accentTheme) =>
+      _saveChoice(
+        'accentTheme',
+        accentTheme,
+        () => _accentTheme,
+        (value) => _accentTheme = value,
+      );
 
-  Future<void> setDefaultCryptoStrength(ToolboxCryptoStrength strength) =>
-      _queueSettingsOperation(() async {
-        if (_defaultCryptoStrength == strength) {
-          return;
-        }
-        _defaultCryptoStrength = strength;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> setDensity(CipherVaultDensity density) => _saveChoice(
+    'density',
+    density,
+    () => _density,
+    (value) => _density = value,
+  );
 
-  Future<void> setDefaultCryptoKeyBits(ToolboxCryptoKeyBits keyBits) =>
-      _queueSettingsOperation(() async {
-        final supported = _supportedCryptoKeyBits(keyBits);
-        if (_defaultCryptoKeyBits == supported) {
-          return;
-        }
-        _defaultCryptoKeyBits = supported;
-        notifyListeners();
-        await _saveBestEffort();
-      });
+  Future<bool> setDefaultCryptoStrength(ToolboxCryptoStrength strength) =>
+      _saveChoice(
+        'defaultCryptoStrength',
+        strength,
+        () => _defaultCryptoStrength,
+        (value) => _defaultCryptoStrength = value,
+      );
 
-  Future<void> setDefaultSteganographyLocatorStrength(
+  Future<bool> setDefaultCryptoKeyBits(ToolboxCryptoKeyBits keyBits) =>
+      _saveChoice(
+        'defaultCryptoKeyBits',
+        _supportedCryptoKeyBits(keyBits),
+        () => _defaultCryptoKeyBits,
+        (value) => _defaultCryptoKeyBits = value,
+      );
+
+  Future<bool> setDefaultSteganographyLocatorStrength(
     ToolboxSteganographyLocatorStrength strength,
-  ) => _queueSettingsOperation(() async {
-    if (_defaultSteganographyLocatorStrength == strength) {
-      return;
-    }
-    _defaultSteganographyLocatorStrength = strength;
-    notifyListeners();
-    await _saveBestEffort();
-  });
+  ) => _saveChoice(
+    'defaultSteganographyLocatorStrength',
+    strength,
+    () => _defaultSteganographyLocatorStrength,
+    (value) => _defaultSteganographyLocatorStrength = value,
+  );
 
-  Future<void> setDefaultPasswordVaultStrength(
+  Future<bool> setDefaultPasswordVaultStrength(
     ToolboxPasswordVaultStrength strength,
-  ) => _queueSettingsOperation(() async {
-    if (_defaultPasswordVaultStrength == strength) {
-      return;
-    }
-    _defaultPasswordVaultStrength = strength;
-    notifyListeners();
-    await _saveBestEffort();
-  });
+  ) => _saveChoice(
+    'defaultPasswordVaultStrength',
+    strength,
+    () => _defaultPasswordVaultStrength,
+    (value) => _defaultPasswordVaultStrength = value,
+  );
 
   Future<void> setUsePlatformSecureAttemptStorage(
     bool enabled,
@@ -610,7 +605,7 @@ class CipherVaultSettingsController extends ChangeNotifier {
     _defaultCryptoKeyBits = ToolboxCryptoKeyBits.bits256;
     _defaultSteganographyLocatorStrength =
         ToolboxSteganographyLocatorStrength.standard;
-    _defaultPasswordVaultStrength = ToolboxPasswordVaultStrength.enhanced;
+    _defaultPasswordVaultStrength = ToolboxPasswordVaultStrength.standard;
     _quickModuleIds = List<String>.of(defaultQuickModuleIds);
     _collapsedHubSectionIds = <String>{};
     _usePlatformSecureAttemptStorage = false;

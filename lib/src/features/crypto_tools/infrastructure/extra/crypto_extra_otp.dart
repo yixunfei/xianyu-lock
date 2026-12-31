@@ -224,6 +224,9 @@ mixin CryptoExtraOtp on CryptoExtraPrimitives {
         periodSeconds > cryptoExtraMaxOtpPeriodSeconds) {
       throw const ToolboxCryptoExtraException('TOTP period is out of range.');
     }
+    if (timestamp.microsecondsSinceEpoch < 0) {
+      throw ArgumentError.value(timestamp, 'timestamp');
+    }
     final unixSeconds = timestamp.toUtc().millisecondsSinceEpoch ~/ 1000;
     final counter = unixSeconds ~/ periodSeconds;
     final result = hotpBytes(

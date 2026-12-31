@@ -2,6 +2,7 @@ package app.vocabulary.cipher_vault_toolbox
 
 import android.app.Activity
 import android.net.Uri
+import android.os.CancellationSignal
 import android.system.Os
 import android.system.OsConstants
 import io.flutter.plugin.common.BinaryMessenger
@@ -185,8 +186,14 @@ internal class FileCryptoContentUriPlugin(
         try {
             if (!isActive(request)) return MaterializedResult.cancelled(id)
             val input = try {
-                activity.contentResolver.openInputStream(request.uri)
+                val asset = activity.contentResolver.openAssetFileDescriptor(request.uri, "r", request.signal)
                     ?: return MaterializedResult.readFailed(id)
+                try {
+                    asset.createInputStream()
+                } catch (error: Exception) {
+                    runCatching { asset.close() }
+                    throw error
+                }
             } catch (_: SecurityException) {
                 return MaterializedResult.permissionDenied(id)
             } catch (_: Exception) {
@@ -348,6 +355,7 @@ internal class FileCryptoContentUriPlugin(
         val maximumBytes: Long,
         val expectedBytes: Long?,
     ) {
+        val signal = CancellationSignal()
         @Volatile var cancelled = false
         @Volatile var resultCompleted = false
         private var input: InputStream? = null
@@ -379,17 +387,19 @@ internal class FileCryptoContentUriPlugin(
 
         fun cancelAsync() {
             val resources = synchronized(this) {
+                if (cancelled) return
                 cancelled = true
                 Pair(input, output).also {
                     input = null
                     output = null
                 }
             }
-            if (resources.first != null || resources.second != null) {
-                thread(name = "file-crypto-content-uri-cancel") {
-                    runCatching { resources.first?.close() }
-                    runCatching { resources.second?.close() }
-                }
+            // CancellationSignal can synchronously call a remote provider.
+            // Keep that binder call off the main thread, even before attachInput.
+            thread(name = "file-crypto-content-uri-cancel") {
+                runCatching { signal.cancel() }
+                runCatching { resources.first?.close() }
+                runCatching { resources.second?.close() }
             }
         }
 

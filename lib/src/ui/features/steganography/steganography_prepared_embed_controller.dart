@@ -172,6 +172,7 @@ final class SteganographyPreparedEmbedController {
       hiddenInputBytes: hiddenInputBytes,
       coverInputBytes: coverInputBytes,
       carrierBytes: input.carrier.length,
+      carrierSource: input.carrier,
       actions: const _PreparedEmbedActions.text(),
     );
     validateStegoPermanentFit(config.admissionController, plan.specs);
@@ -200,6 +201,7 @@ final class SteganographyPreparedEmbedController {
       hiddenInputBytes: input.hiddenFile.length,
       coverInputBytes: input.coverFile?.length ?? 0,
       carrierBytes: input.carrier.length,
+      carrierSource: input.carrier,
       actions: const _PreparedEmbedActions.file(),
     );
     validateStegoPermanentFit(config.admissionController, plan.specs);
@@ -393,17 +395,12 @@ final class SteganographyPreparedEmbedController {
     required int hiddenInputBytes,
     required int coverInputBytes,
     required int carrierBytes,
+    Uint8List? carrierSource,
     required _PreparedEmbedActions actions,
   }) {
     final sizes = _preparedSizes(config, capacity);
     final hiddenPreparedBytes = sizes.$1;
     final coverPreparedBytes = sizes.$2;
-    _validateCapacity(
-      config,
-      capacity,
-      hiddenPreparedBytes,
-      coverPreparedBytes,
-    );
     final payloadKdf = config.strength.argon2WorkingMemoryBytes;
     final locatorKdf =
         config.locatorStrength.cryptoStrength.argon2WorkingMemoryBytes;
@@ -466,6 +463,7 @@ final class SteganographyPreparedEmbedController {
       input: preparedTotal,
       output: carrierBytes,
       carrier: carrierBytes,
+      carrierSource: carrierSource,
       decodedPixels: config.decodedPixelReservation,
       retainedKdf: retainedKdf,
     );
@@ -507,6 +505,7 @@ final class SteganographyPreparedEmbedController {
     int input = 0,
     int output = 0,
     int carrier = 0,
+    Uint8List? carrierSource,
     int decodedPixels = 0,
     int keyFile = 0,
     int kdf = 0,
@@ -519,6 +518,7 @@ final class SteganographyPreparedEmbedController {
       inputBytes: input,
       outputBytes: output,
       carrierBytes: carrier,
+      carrierSource: carrierSource,
       decodedPixelBytes: decodedPixels,
       keyFileBytes: keyFile,
       kdfMemoryBytes: kdf,

@@ -20,8 +20,7 @@ mixin SteganographyPagePickerIo<TConfig extends SteganographyPageConfig>
         steganographyFileBytes = bytes;
         steganographyClearFileResults();
       },
-      errorZh: '选择文件失败',
-      errorEn: 'Failed to pick file',
+      errorKey: 'toolbox.crypto.stego.pick_error',
     );
   }
 
@@ -37,8 +36,7 @@ mixin SteganographyPagePickerIo<TConfig extends SteganographyPageConfig>
         steganographyCoverFileBytes = bytes;
         steganographyClearFileResults();
       },
-      errorZh: '选择表层文件失败',
-      errorEn: 'Failed to pick cover file',
+      errorKey: 'toolbox.crypto.stego.pick_cover_error',
     );
   }
 
@@ -57,8 +55,7 @@ mixin SteganographyPagePickerIo<TConfig extends SteganographyPageConfig>
         steganographyStatusMessage = null;
         steganographyError = null;
       },
-      errorZh: '选择文件失败',
-      errorEn: 'Failed to pick file',
+      errorKey: 'toolbox.crypto.stego.pick_error',
     );
   }
 
@@ -67,8 +64,7 @@ mixin SteganographyPagePickerIo<TConfig extends SteganographyPageConfig>
     required String purpose,
     required int maxBytes,
     required void Function(CryptoPickedFile file, Uint8List bytes) onPicked,
-    required String errorZh,
-    required String errorEn,
+    required String errorKey,
   }) async {
     CryptoPickedFile? pendingFile;
     try {
@@ -107,11 +103,9 @@ mixin SteganographyPagePickerIo<TConfig extends SteganographyPageConfig>
       setState(() {
         steganographyError = cryptoToolText(
           context,
-          'cipher_vault.ui.text.9286016a39',
+          errorKey,
           params: <String, Object?>{
-            'errorZh': errorZh,
             'p1': steganographyFriendlyError(context, error),
-            'errorEn': errorEn,
           },
         );
       });

@@ -1,3 +1,4 @@
+import '../../../core/crypto/strict_utf8_validation.dart';
 import '../domain/text_steganography_application_models.dart';
 import '../domain/text_steganography_models.dart';
 import 'text_steganography_failure_mapper.dart';
@@ -40,6 +41,7 @@ final class TextSteganographyController {
   final TextSteganographyCarrierAdmissionPlanner admissionPlanner;
 
   TextSteganographyPublicState _state;
+  TextSteganographyBucket _encodingBucket = TextSteganographyBucket.small;
   List<String> _carriers = const <String>[];
   TextSteganographyCarrierAdmissionPlan? _admissionPlan;
   List<String>? _encodedCarriers;
@@ -190,6 +192,7 @@ final class TextSteganographyController {
         return;
       }
       final merged = admission.merge(_carriers, result.carriers);
+      _checkOutputBudget(merged, _state.poolBudget);
       _carriers = merged;
       _encodedCarriers = merged;
       _replaceState(
@@ -362,7 +365,10 @@ final class TextSteganographyController {
   }) {
     _requireActive();
     final nextMode = mode ?? _state.mode;
-    final nextBucket = bucket ?? _state.bucket;
+    if (bucket != null) _encodingBucket = bucket;
+    final nextBucket = nextMode == TextSteganographyMode.encode
+        ? _encodingBucket
+        : bucket ?? _state.bucket;
     if (nextMode == _state.mode && nextBucket == _state.bucket) {
       return;
     }
@@ -525,5 +531,20 @@ void _disposeUnownedTextSteganographyJob(
     job.dispose();
   } on Object {
     // Preserve the operation result already reflected in public state.
+  }
+}
+
+void _checkOutputBudget(
+  List<String> merged,
+  TextSteganographyCarrierPoolBudget budget,
+) {
+  var remaining = budget.maximumOutputBytes - (merged.length - 1);
+  for (final carrier in merged) {
+    remaining -= StrictUtf8Validation.encodedLength(carrier);
+    if (remaining < 0 || carrier.isEmpty) {
+      throw const TextSteganographyCarrierImportException(
+        TextSteganographyCarrierImportErrorCode.carrierLimit,
+      );
+    }
   }
 }

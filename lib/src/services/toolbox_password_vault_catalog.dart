@@ -206,6 +206,7 @@ final class ToolboxPasswordVaultCatalogStore {
   /// recovery sidecar is absent, so it cannot remove catalog metadata.
   Future<ToolboxPasswordVaultCatalogReconcileResult> reconcileVaultIds({
     required Set<String> observedVaultIds,
+    Set<String>? inspectedVaultIds,
     required bool observationComplete,
   }) {
     return _queueMutation(() async {
@@ -221,7 +222,12 @@ final class ToolboxPasswordVaultCatalogStore {
         );
       }
       final removed = current.keys
-          .where((vaultId) => !observedVaultIds.contains(vaultId))
+          .where(
+            (vaultId) =>
+                (inspectedVaultIds == null ||
+                    inspectedVaultIds.contains(vaultId)) &&
+                !observedVaultIds.contains(vaultId),
+          )
           .toSet();
       current.removeWhere((vaultId, _) => removed.contains(vaultId));
       if (removed.isNotEmpty) {

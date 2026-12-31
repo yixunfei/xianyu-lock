@@ -334,10 +334,10 @@ mixin TextCryptoPageEncrypt<TConfig extends TextCryptoPageConfig>
       );
       widget.admissionHooksForTesting?.onRequestConstructed?.call();
       final testingWorker = widget.encryptWorkerForTesting;
+      // The admission owner keeps the native handles alive until compute
+      // settles, including cancellation. The worker only borrows them.
       final completedResult = testingWorker == null
-          ? plan.credential == null && plan.signingPrivateKey == null
-                ? await compute(runTextCryptoEncrypt, request)
-                : runTextCryptoEncrypt(request)
+          ? await compute(runTextCryptoEncrypt, request)
           : await testingWorker();
       workerResult = completedResult;
       textCryptoEnsureTextAdmissionCurrent(operationEpoch, cancellation);
@@ -379,7 +379,7 @@ mixin TextCryptoPageEncrypt<TConfig extends TextCryptoPageConfig>
         context,
         'toolbox.crypto.text.encrypt_success',
         params: <String, Object?>{
-          'size': formatCryptoBytes(product.result.envelopeBytes.length),
+          'size': formatCryptoBytes(product.outputText.length),
         },
       );
       textCryptoBusy = false;

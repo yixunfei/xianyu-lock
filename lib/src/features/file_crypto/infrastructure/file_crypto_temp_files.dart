@@ -14,7 +14,7 @@ Future<Directory> Function()? _temporaryDirectoryProviderForTesting;
 Future<ToolboxCryptoTempSessionLease> fileCryptoTempSession() {
   final existing = _sessionFuture;
   if (existing != null) {
-    return existing;
+    return _reuseOrRenew(existing);
   }
   late final Future<ToolboxCryptoTempSessionLease> future;
   future =
@@ -43,6 +43,24 @@ Future<ToolboxCryptoTempSessionLease> fileCryptoTempSession() {
       });
   _sessionFuture = future;
   return future;
+}
+
+Future<ToolboxCryptoTempSessionLease> _reuseOrRenew(
+  Future<ToolboxCryptoTempSessionLease> existing,
+) async {
+  final current = await existing;
+  final available = await current.isAvailable();
+  if (!identical(_sessionFuture, existing)) return fileCryptoTempSession();
+  if (available) return current;
+  _sessionFuture = null;
+  // Start the new initializer before yielding. Other callers join that future.
+  // Never delete a path which may have been recreated by someone else.
+  final renewed = fileCryptoTempSession();
+  try {
+    return await renewed;
+  } finally {
+    await current.dispose(deleteSession: false);
+  }
 }
 
 @visibleForTesting

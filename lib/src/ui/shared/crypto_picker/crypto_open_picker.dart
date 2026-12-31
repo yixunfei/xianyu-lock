@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/security/sensitive_bytes.dart';
 import '../../../services/crypto_native/crypto_native_random.dart';
+import '../../../services/picker_cache_copy.dart';
 import '../../../services/toolbox_crypto_service.dart';
 import '../../../services/toolbox_picker_interaction.dart';
 import '../../../services/toolbox_security_work_admission_controller.dart';
@@ -76,7 +77,7 @@ class CryptoPickedFile {
 
 /// A path-backed picker result for large, non-secret media. The carrier body
 /// is never copied into a Dart byte buffer. [ownedByApp] is true only for a
-/// provider stream materialized into the app temporary directory.
+/// provider stream or a verified mobile picker copy in the app cache.
 final class CryptoPickedPathFile {
   const CryptoPickedPathFile({
     required this.name,
@@ -84,6 +85,7 @@ final class CryptoPickedPathFile {
     required this.length,
     required this.extension,
     required this.ownedByApp,
+    this.pickerCopy,
   });
 
   final String name;
@@ -91,8 +93,10 @@ final class CryptoPickedPathFile {
   final int length;
   final String? extension;
   final bool ownedByApp;
+  final PickerCacheCopy? pickerCopy;
 
   Future<void> dispose() async {
+    if (pickerCopy != null) return pickerCopy!.dispose();
     if (!ownedByApp) return;
     try {
       await File(path).delete();
@@ -252,7 +256,7 @@ Future<List<PlatformFile>> _adoptCryptoPurposeBoundPickerFiles({
       (outcome as _CryptoPurposeBoundPickerResult).files ??
       const <PlatformFile>[];
   if (!interactionCoordinator.markPickerReturned(interaction)) {
-    _wipeCryptoPickerFiles(files);
+    await _wipeCryptoPickerFiles(files);
     throw const ToolboxSecurityWorkCancelledException();
   }
   final adoptable = await interactionCoordinator.waitUntilAdoptable(
@@ -261,7 +265,7 @@ Future<List<PlatformFile>> _adoptCryptoPurposeBoundPickerFiles({
   );
   if (!adoptable ||
       !interactionCoordinator.beginProviderMaterialization(interaction)) {
-    _wipeCryptoPickerFiles(files);
+    await _wipeCryptoPickerFiles(files);
     throw const ToolboxSecurityWorkCancelledException();
   }
   return files;
@@ -313,16 +317,21 @@ Future<T?> runPurposeBoundCryptoOpenPicker<T>({
 
   T? materialized;
   try {
-    materialized = await Future<T?>.sync(
-      () => materialize(
-        files,
-        CryptoProviderReadBudget(
-          isCancelled: () =>
-              !interactionCoordinator.isCurrentMaterialization(interaction),
-          whenCancelled: interaction.whenCancelled,
+    try {
+      materialized = await Future<T?>.sync(
+        () => materialize(
+          files,
+          CryptoProviderReadBudget(
+            isCancelled: () =>
+                !interactionCoordinator.isCurrentMaterialization(interaction),
+            whenCancelled: interaction.whenCancelled,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      // Re-check interaction ownership after asynchronous cache cleanup.
+      await _wipeCryptoPickerFiles(files);
+    }
     if (!interactionCoordinator.complete(interaction)) {
       final stale = materialized;
       materialized = null;
@@ -347,8 +356,6 @@ Future<T?> runPurposeBoundCryptoOpenPicker<T>({
     }
     interactionCoordinator.cancel(interaction);
     Error.throwWithStackTrace(error, stackTrace);
-  } finally {
-    _wipeCryptoPickerFiles(files);
   }
 }
 
@@ -380,19 +387,12 @@ Future<CryptoPickedFile?> pickCryptoFilePurposeBound({
     purpose: purpose,
     picker:
         pickerForTesting ??
-        () async {
-          final picked = await FilePicker.pickFiles(
-            lockParentWindow: true,
-            allowMultiple: false,
-            type: effectivePickerType,
-            allowedExtensions: effectivePickerType == FileType.custom
-                ? allowedExtensions
-                : null,
-            withData: false,
-            withReadStream: true,
-          );
-          return picked?.files;
-        },
+        () => pickScopedPlatformFiles(
+          type: effectivePickerType,
+          allowedExtensions: effectivePickerType == FileType.custom
+              ? allowedExtensions
+              : null,
+        ),
     pickerTimeout: pickerTimeout,
     adoptionTimeout: adoptionTimeout,
     materialize: (files, providerReadBudget) async {
@@ -474,19 +474,12 @@ Future<CryptoPickedPathFile?> pickCryptoFilePathPurposeBound({
     purpose: purpose,
     picker:
         pickerForTesting ??
-        () async {
-          final picked = await FilePicker.pickFiles(
-            lockParentWindow: true,
-            allowMultiple: false,
-            type: effectivePickerType,
-            allowedExtensions: effectivePickerType == FileType.custom
-                ? allowedExtensions
-                : null,
-            withData: false,
-            withReadStream: true,
-          );
-          return picked?.files;
-        },
+        () => pickScopedPlatformFiles(
+          type: effectivePickerType,
+          allowedExtensions: effectivePickerType == FileType.custom
+              ? allowedExtensions
+              : null,
+        ),
     pickerTimeout: pickerTimeout,
     adoptionTimeout: adoptionTimeout,
     materialize: (files, providerReadBudget) async {
@@ -549,12 +542,14 @@ Future<CryptoPickedPathFile> _materializeCryptoPickedPathFile(
             'Selected file provider timed out before reporting its length.',
       );
       validateCryptoPickedFileSize(length, maxBytes);
+      final pickerCopy = takePickerCacheCopy(file);
       return CryptoPickedPathFile(
         name: file.name,
         path: File(filePath).absolute.path,
         length: length,
         extension: normalizedExtension,
-        ownedByApp: false,
+        ownedByApp: pickerCopy != null,
+        pickerCopy: pickerCopy,
       );
     }
   }
@@ -759,7 +754,7 @@ Future<List<PlatformFile>> _adoptCryptoKeyFilePickerFiles({
   final files =
       (outcome as _CryptoKeyFilePickerResult).files ?? const <PlatformFile>[];
   if (!interactionCoordinator.markPickerReturned(interaction)) {
-    _wipeCryptoPickerFiles(files);
+    await _wipeCryptoPickerFiles(files);
     throw const ToolboxSecurityWorkCancelledException();
   }
   final adoptable = await interactionCoordinator.waitUntilAdoptable(
@@ -768,7 +763,7 @@ Future<List<PlatformFile>> _adoptCryptoKeyFilePickerFiles({
   );
   if (!adoptable ||
       !interactionCoordinator.beginProviderMaterialization(interaction)) {
-    _wipeCryptoPickerFiles(files);
+    await _wipeCryptoPickerFiles(files);
     throw const ToolboxSecurityWorkCancelledException();
   }
   return files;
@@ -799,14 +794,7 @@ Future<List<ToolboxCryptoKeyFileInput>> pickCryptoKeyFileInputs({
     if (testingPicker != null) {
       return testingPicker();
     }
-    final picked = await FilePicker.pickFiles(
-      lockParentWindow: true,
-      allowMultiple: true,
-      type: FileType.any,
-      withData: false,
-      withReadStream: true,
-    );
-    return picked?.files;
+    return pickScopedPlatformFiles(allowMultiple: true);
   });
   final outcome = await _waitForCryptoKeyFilePickerOutcome(
     pickerFuture: pickerFuture,
@@ -823,16 +811,20 @@ Future<List<ToolboxCryptoKeyFileInput>> pickCryptoKeyFileInputs({
 
   List<ToolboxCryptoKeyFileInput>? entries;
   try {
-    entries = files.isEmpty
-        ? const <ToolboxCryptoKeyFileInput>[]
-        : await _materializeCryptoKeyFileInputs(
-            files,
-            providerReadBudget: CryptoProviderReadBudget(
-              isCancelled: () =>
-                  !interactionCoordinator.isCurrentMaterialization(interaction),
-              whenCancelled: interaction.whenCancelled,
-            ),
-          );
+    try {
+      entries = files.isEmpty
+          ? const <ToolboxCryptoKeyFileInput>[]
+          : await _materializeCryptoKeyFileInputs(
+              files,
+              providerReadBudget: CryptoProviderReadBudget(
+                isCancelled: () => !interactionCoordinator
+                    .isCurrentMaterialization(interaction),
+                whenCancelled: interaction.whenCancelled,
+              ),
+            );
+    } finally {
+      await releasePickerCacheCopies(files);
+    }
     if (!interactionCoordinator.complete(interaction)) {
       wipeCryptoKeyFileInputs(entries);
       throw const ToolboxSecurityWorkCancelledException();
@@ -881,10 +873,11 @@ void _wipeLateCryptoPickerResult(Future<List<PlatformFile>?> pickerFuture) {
   );
 }
 
-void _wipeCryptoPickerFiles(Iterable<PlatformFile> files) {
+Future<void> _wipeCryptoPickerFiles(Iterable<PlatformFile> files) {
   for (final file in files) {
     wipeCryptoPlatformFileBytes(file);
   }
+  return releasePickerCacheCopies(files);
 }
 
 Future<List<ToolboxCryptoKeyFileInput>> _materializeCryptoKeyFileInputs(

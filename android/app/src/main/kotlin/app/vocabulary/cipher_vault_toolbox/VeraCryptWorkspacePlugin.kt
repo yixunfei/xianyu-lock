@@ -4,6 +4,13 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import android.provider.DocumentsContract
 import java.io.File
 import java.io.FileInputStream
@@ -21,6 +28,9 @@ internal class VeraCryptWorkspacePlugin(
     private val catalog = VeraCryptWorkspaceCatalog(activity)
     private var channel: MethodChannel? = null
     private var pendingExport: PendingExport? = null
+    private val exportWorker = Executors.newSingleThreadExecutor()
+    private val cancellationWorker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
     fun register(binaryMessenger: BinaryMessenger) {
         val registered = MethodChannel(binaryMessenger, CHANNEL_NAME)
@@ -39,6 +49,14 @@ internal class VeraCryptWorkspacePlugin(
                     "revealWorkspaceLocation" ->
                         result.success(revealWorkspaceLocation(call))
                     "exportContainer" -> exportContainer(call, result)
+                    "cancelExport" -> {
+                        val task = pendingExport
+                        if (task != null && validProtocol(call) &&
+                            call.argument<String>("sourcePath") == task.source.path) {
+                            cancelExport(task)
+                        }
+                        result.success(null)
+                    }
                     "revokeWorkspace" -> {
                         revokeWorkspace(call)
                         result.success(null)
@@ -60,8 +78,9 @@ internal class VeraCryptWorkspacePlugin(
     }
 
     fun close() {
-        pendingExport?.result?.success(mapOf("exported" to false))
-        pendingExport = null
+        pendingExport?.let(::cancelExport)
+        exportWorker.shutdown()
+        cancellationWorker.shutdown()
         channel?.setMethodCallHandler(null)
         channel = null
     }
@@ -71,23 +90,40 @@ internal class VeraCryptWorkspacePlugin(
             return false
         }
         val pending = pendingExport ?: return true
-        pendingExport = null
+        if (pending.started) return true
         val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
-            pending.result.success(mapOf("exported" to false))
+        if (pending.cancelled.get() || resultCode != Activity.RESULT_OK || uri == null) {
+            main.removeCallbacks(pending.expire)
+            pendingExport = null
+            if (!pending.cancelled.get()) pending.result.success(mapOf("exported" to false))
             return true
         }
-        Thread {
-            val exported = copyEncryptedContainer(pending.source, uri)
-            applicationActivity.runOnUiThread {
-                if (exported == null) {
-                    pending.result.success(mapOf("exported" to true))
-                } else {
-                    pending.result.error(exported, "Container export could not be verified.", null)
-                }
+        pending.started = true
+        exportWorker.execute {
+            val error = copyEncryptedContainer(pending, uri)
+            main.post {
+                main.removeCallbacks(pending.expire)
+                if (pendingExport === pending) pendingExport = null
+                val failure = if (pending.cancelled.get()) "export_indeterminate" else error
+                if (failure == null) pending.result.success(mapOf("exported" to true))
+                else pending.result.error(failure, "Container export could not be verified.", null)
             }
-        }.start()
+        }
         return true
+    }
+
+    private fun cancelExport(task: PendingExport) {
+        if (pendingExport !== task || !task.cancelled.compareAndSet(false, true)) return
+        main.removeCallbacks(task.expire)
+        if (!task.started) {
+            // Keep the picker slot reserved until its Activity result is consumed.
+            task.result.error("export_indeterminate", "Container export expired.", null)
+            return
+        }
+        cancellationWorker.execute {
+            runCatching { task.signal.cancel() }
+            runCatching { task.descriptor?.close() }
+        }
     }
 
     private fun getCapabilities(call: MethodCall): Map<String, Any?> {
@@ -185,7 +221,12 @@ internal class VeraCryptWorkspacePlugin(
             result.error("export_invalid_source", "Container export source is unavailable.", null)
             return
         }
-        pendingExport = PendingExport(source, result)
+        val timeout = (call.argument<Number>("timeoutMillis")?.toLong() ?: 60_000L)
+            .coerceIn(1L, 45 * 60_000L)
+        val task = PendingExport(source, result, SystemClock.elapsedRealtime() + timeout)
+        task.expire = Runnable { cancelExport(task) }
+        pendingExport = task
+        main.postDelayed(task.expire, timeout)
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/octet-stream"
@@ -197,6 +238,7 @@ internal class VeraCryptWorkspacePlugin(
                 EXPORT_CONTAINER_REQUEST_CODE,
             )
         } catch (_: Exception) {
+            main.removeCallbacks(task.expire)
             pendingExport = null
             result.error("export_unavailable", "Container export picker could not open.", null)
         }
@@ -220,21 +262,28 @@ internal class VeraCryptWorkspacePlugin(
     }
 
     // Null means verified success; failures distinguish removed and residual output.
-    private fun copyEncryptedContainer(source: File, uri: Uri): String? {
+    private fun copyEncryptedContainer(task: PendingExport, uri: Uri): String? {
+        val source = task.source
         val resolver = applicationActivity.contentResolver
         return try {
+            task.checkActive()
             val expectedLength = source.length()
             val digest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
-            val descriptor = resolver.openFileDescriptor(uri, "wt")
+            val descriptor = resolver.openFileDescriptor(uri, "wt", task.signal)
                 ?: throw java.io.IOException("No output descriptor")
+            task.descriptor = descriptor
             descriptor.use { target ->
+                task.checkActive()
                 FileInputStream(source).use { input ->
                     FileOutputStream(target.fileDescriptor).use { output ->
                         val buffer = ByteArray(1024 * 1024)
                         while (true) {
+                            task.checkActive()
                             val count = input.read(buffer)
                             if (count < 0) break
+                            task.checkActive()
+                            check(count > 0 && count <= expectedLength - copied)
                             output.write(buffer, 0, count)
                             digest.update(buffer, 0, count)
                             copied += count
@@ -247,20 +296,26 @@ internal class VeraCryptWorkspacePlugin(
             check(copied == expectedLength && source.length() == expectedLength)
             val observed = MessageDigest.getInstance("SHA-256")
             var verifiedLength = 0L
-            val verification = resolver.openInputStream(uri)
+            task.checkActive()
+            val verification = resolver.openFileDescriptor(uri, "r", task.signal)
                 ?: throw java.io.IOException("No verification stream")
-            verification.use { input ->
+            task.descriptor = verification
+            ParcelFileDescriptor.AutoCloseInputStream(verification).use { input ->
                 val buffer = ByteArray(1024 * 1024)
                 while (true) {
+                    task.checkActive()
                     val count = input.read(buffer)
                     if (count < 0) break
+                    check(count > 0 && count <= expectedLength - verifiedLength)
                     observed.update(buffer, 0, count)
                     verifiedLength += count
                 }
             }
+            task.checkActive()
             check(verifiedLength == copied && MessageDigest.isEqual(digest.digest(), observed.digest()))
             null
         } catch (_: Exception) {
+            if (task.cancelled.get()) return "export_indeterminate"
             val removed = try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { false }
             if (removed) "export_failed" else "export_indeterminate"
         }
@@ -352,8 +407,19 @@ internal class VeraCryptWorkspacePlugin(
         )
     }
 
-    private data class PendingExport(
+    private class PendingExport(
         val source: File,
         val result: MethodChannel.Result,
-    )
+        val deadline: Long,
+    ) {
+        var started = false
+        lateinit var expire: Runnable
+        val cancelled = AtomicBoolean(false)
+        val signal = CancellationSignal()
+        @Volatile var descriptor: ParcelFileDescriptor? = null
+
+        fun checkActive() {
+            check(!cancelled.get() && SystemClock.elapsedRealtime() < deadline)
+        }
+    }
 }

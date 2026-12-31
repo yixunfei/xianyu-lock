@@ -38,6 +38,7 @@ final class ToolboxPublicSpaceUguuConnector
       uri,
       host: 'uguu.se',
       pathSegments: 1,
+      allowQuery: true,
       allowSubdomains: true,
     )) {
       return null;
@@ -124,7 +125,7 @@ final class ToolboxPublicSpaceUguuConnector
       first['size'],
     );
     final returnedHash = first['hash']?.toString().trim().toLowerCase() ?? '';
-    if (url.pathSegments.length != 1 ||
+    if (resolveDownloadTarget(url) == null ||
         url.pathSegments.single != returnedName ||
         returnedSize != payload.sizeBytes ||
         !_hashPattern.hasMatch(returnedHash)) {

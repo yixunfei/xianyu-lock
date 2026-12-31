@@ -1,3 +1,6 @@
+@Tags(<String>['slow'])
+library;
+
 import 'dart:typed_data';
 
 import 'package:cipher_vault_toolbox/src/features/authenticator/infrastructure/authenticator_v1_repository.dart';
@@ -48,6 +51,15 @@ void _registerMainPart1() {
         identity.dispose();
       }
 
+      for (final micros in [-1, -1000, -1000000]) {
+        expect(
+          () => opened.session.generateTotp(
+            account,
+            timestamp: DateTime.fromMicrosecondsSinceEpoch(micros),
+          ),
+          throwsArgumentError,
+        );
+      }
       final actual = opened.session.generateTotp(account, timestamp: timestamp);
       final expected = CryptoNative.hotpCredential(
         base32Secret: seed,

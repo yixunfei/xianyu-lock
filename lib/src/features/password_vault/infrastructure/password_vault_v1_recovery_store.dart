@@ -195,46 +195,67 @@ extension PasswordVaultV1RecoveryStore on PasswordVaultV1Store {
     }
   }
 
-  Future<PasswordVaultV1CatalogStorageInventory> inspectCatalogStorage() async {
-    final catalog = await catalogStoreForExtensions.readEntries();
-    final directory = await vaultDirectoryForExtensions();
-    final presence = await _inspectRecoveryPresence(directory);
-    final items = <PasswordVaultV1CatalogStorageItem>[];
-    final observedVaultIds = <String>{};
-    for (final metadata in catalog.values) {
-      final entry = await managedEntryForExtensions(metadata);
-      final targetType = await _managedEntityType(entry.file);
-      final hasRecovery = presence.targetPaths.any(
-        (targetPath) => path.equals(targetPath, entry.file.path),
-      );
-      final status = _catalogStatus(
-        targetType: targetType,
-        hasRecovery: hasRecovery,
-        observationComplete: presence.observationComplete,
-      );
-      if (status != PasswordVaultV1LocalStorageStatus.missing) {
-        observedVaultIds.add(entry.vaultId);
-      }
-      items.add(
-        PasswordVaultV1CatalogStorageItem(
-          entry: entry,
-          status: status,
-          hasRecoveryCandidates: hasRecovery,
-        ),
-      );
-    }
-    final reconciled = await catalogStoreForExtensions.reconcileVaultIds(
-      observedVaultIds: observedVaultIds,
-      observationComplete: presence.observationComplete,
-    );
-    items.sort(_compareCatalogItems);
-    return PasswordVaultV1CatalogStorageInventory(
-      items: List<PasswordVaultV1CatalogStorageItem>.unmodifiable(items),
-      recoveryIssues: presence.issues,
-      discoveredRecoveryCandidateCount: presence.discoveredCandidateCount,
-      removedCatalogVaultIds: reconciled.removedVaultIds,
-    );
-  }
+  Future<PasswordVaultV1CatalogStorageInventory> inspectCatalogStorage() =>
+      withInventoryLock(() async {
+        final catalog = await catalogStoreForExtensions.readEntries();
+        final directory = await vaultDirectoryForExtensions();
+        final presence = await _inspectRecoveryPresence(directory);
+        final items = <PasswordVaultV1CatalogStorageItem>[];
+        final observedVaultIds = <String>{};
+        for (final metadata in catalog.values) {
+          final entry = await managedEntryForExtensions(metadata);
+          final targetType = await _managedEntityType(entry.file);
+          final hasRecovery = presence.targetPaths.any(
+            (targetPath) => path.equals(targetPath, entry.file.path),
+          );
+          final status = _catalogStatus(
+            targetType: targetType,
+            hasRecovery: hasRecovery,
+            observationComplete: presence.observationComplete,
+          );
+          if (status != PasswordVaultV1LocalStorageStatus.missing) {
+            observedVaultIds.add(entry.vaultId);
+          }
+          items.add(
+            PasswordVaultV1CatalogStorageItem(
+              entry: entry,
+              status: status,
+              hasRecoveryCandidates: hasRecovery,
+            ),
+          );
+        }
+        // A missing target may have reappeared during the directory scan.
+        if (presence.observationComplete &&
+            observedVaultIds.length < catalog.length) {
+          final latest = await _inspectRecoveryPresence(directory);
+          for (final item in items) {
+            if (item.status != PasswordVaultV1LocalStorageStatus.missing) {
+              continue;
+            }
+            final file = item.entry.file;
+            if (!latest.observationComplete ||
+                latest.targetPaths.any(
+                  (target) => path.equals(target, file.path),
+                ) ||
+                await _managedEntityType(file) !=
+                    FileSystemEntityType.notFound) {
+              observedVaultIds.add(item.entry.vaultId);
+            }
+          }
+        }
+        final reconciled = await catalogStoreForExtensions.reconcileVaultIds(
+          inspectedVaultIds: catalog.keys.toSet(),
+          observedVaultIds: observedVaultIds,
+          observationComplete: presence.observationComplete,
+        );
+        items.sort(_compareCatalogItems);
+        return PasswordVaultV1CatalogStorageInventory(
+          items: List<PasswordVaultV1CatalogStorageItem>.unmodifiable(items),
+          recoveryIssues: presence.issues,
+          discoveredRecoveryCandidateCount: presence.discoveredCandidateCount,
+          removedCatalogVaultIds: reconciled.removedVaultIds,
+        );
+      });
 
   Future<PasswordVaultV1RecoveryInventory> inspectRecovery({
     required PasswordVaultV1LocalEntry entry,

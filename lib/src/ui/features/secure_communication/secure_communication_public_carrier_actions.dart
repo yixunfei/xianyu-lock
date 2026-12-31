@@ -10,6 +10,7 @@ import '../../../features/secure_communication/domain/transport_capability_model
 import '../../../features/secure_communication/infrastructure/stego/secure_communication_stego_adapter.dart';
 import '../../../features/secure_communication/infrastructure/transport/secure_public_carrier_bytes.dart';
 import '../../../services/crypto_native/crypto_native.dart';
+import '../../../services/picker_cache_copy.dart';
 import '../../../services/secure_communication_channel_session.dart';
 import '../../../services/secure_communication_public_carrier_codec.dart';
 import '../../../services/secure_communication_public_carrier_composition.dart';
@@ -109,19 +110,10 @@ final class SecureCommunicationPublicCarrierActions {
       runPurposeBoundPlatformFilePicker<Uint8List>(
         interactionCoordinator: picker,
         purpose: 'communication-public-carrier',
-        picker: () async {
-          final result = await FilePicker.pickFiles(
-            lockParentWindow: true,
-            type: FileType.custom,
-            allowedExtensions: const ['png'],
-            allowMultiple: false,
-            withData: false,
-            withReadStream: true,
-          );
-          return result == null || result.files.isEmpty
-              ? null
-              : result.files.single;
-        },
+        picker: () => pickScopedPlatformFile(
+          type: FileType.custom,
+          allowedExtensions: const ['png'],
+        ),
         materialize: _readCarrier,
         disposeMaterialized: SecurePublicCarrierBytes.dispose,
       );

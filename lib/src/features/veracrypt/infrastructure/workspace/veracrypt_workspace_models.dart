@@ -38,6 +38,7 @@ enum ToolboxVeraCryptWorkspaceCommitStatus {
   conflict,
   indeterminate,
   cleanupPending,
+  expired,
 }
 
 final class ToolboxVeraCryptWorkspaceManifest {
@@ -420,4 +421,13 @@ final class ToolboxVeraCryptWorkspaceCommitResult {
   final ToolboxVeraCryptWorkspaceManifest manifest;
   final ToolboxVeraCryptSessionStatus? sessionStatus;
   final bool cleanupPending;
+
+  /// A committed snapshot can already be older than the editor's next save.
+  /// The live stage still needs a final check before removal.
+  bool get canAttemptCleanup =>
+      (status == ToolboxVeraCryptWorkspaceCommitStatus.committed ||
+          status == ToolboxVeraCryptWorkspaceCommitStatus.unchanged) &&
+      !cleanupPending &&
+      !manifest.hasPendingCommit &&
+      manifest.status == ToolboxVeraCryptWorkspaceStatus.ready;
 }

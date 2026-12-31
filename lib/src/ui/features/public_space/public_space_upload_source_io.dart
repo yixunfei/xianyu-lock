@@ -8,8 +8,8 @@ import 'public_space_upload_source_models.dart';
 Future<ToolboxPublicSpaceUploadSource> createPublicSpaceUploadSource(
   PlatformFile picked,
 ) async {
-  final rawPath = picked.path?.trim() ?? '';
-  if (rawPath.isEmpty) {
+  final rawPath = picked.path ?? '';
+  if (rawPath.trim().isEmpty) {
     throw _invalidSource('The selected file path is unavailable.');
   }
   final file = File(rawPath).absolute;

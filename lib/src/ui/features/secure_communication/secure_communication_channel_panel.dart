@@ -37,6 +37,7 @@ final class SecureCommunicationChannelPanel extends StatefulWidget {
     this.relayAdmission,
     this.relayGeneration,
     this.relayScopeCurrent,
+    this.revalidateRelay,
     super.key,
   });
   final SecureCommunicationChannelSession session;
@@ -49,6 +50,7 @@ final class SecureCommunicationChannelPanel extends StatefulWidget {
   final Future<void> Function() importFile;
   final Future<void> Function() cancel;
   final Future<void> Function()? exportPending;
+  final Future<void> Function()? revalidateRelay;
   final bool relayAllowed;
   final SecureCommunicationDurableAdmissionHandle? relayAdmission;
   final Uint8List? relayGeneration;
@@ -107,6 +109,7 @@ final class _ChannelPanelState extends State<SecureCommunicationChannelPanel> {
       generation: generation,
     );
     if (settings == null) throw const SecureTransportCancelledException();
+    await widget.revalidateRelay?.call();
     if (!current()) throw StateError('Relay session changed.');
     await widget.session.configureAuthorizedRelay(
       settings,

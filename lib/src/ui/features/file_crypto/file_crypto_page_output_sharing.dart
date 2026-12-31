@@ -25,8 +25,28 @@ mixin FileCryptoPageOutputSharing<TConfig extends FileCryptoPageConfig>
     final kind = fileCryptoOutputKind;
     if (kind == null) return;
     final operationEpoch = fileCryptoOperationEpoch.begin();
-    final source = await _resolveFileCryptoShareSource();
-    if (source == null || !fileCryptoIsOperationCurrent(operationEpoch)) {
+    final path = fileCryptoOutputPath;
+    final name = fileCryptoOutputName;
+    final bytes = fileCryptoOutputBytes;
+    final _FileCryptoPublicShareSource source;
+    try {
+      source = await _resolveFileCryptoShareSource();
+    } on Object catch (error) {
+      if (mounted &&
+          fileCryptoIsOperationCurrent(operationEpoch) &&
+          kind == fileCryptoOutputKind &&
+          path == fileCryptoOutputPath &&
+          identical(bytes, fileCryptoOutputBytes) &&
+          name == fileCryptoOutputName) {
+        fileCryptoSetPlainError(
+          error is _ShareUnavailable
+              ? error.key
+              : 'toolbox.crypto.public_share.file_unavailable',
+        );
+      }
+      return;
+    }
+    if (!fileCryptoIsOperationCurrent(operationEpoch)) {
       return;
     }
     final providerId = fileCryptoShareProvider;
@@ -233,18 +253,18 @@ mixin FileCryptoPageOutputSharing<TConfig extends FileCryptoPageConfig>
     }
   }
 
-  Future<_FileCryptoPublicShareSource?> _resolveFileCryptoShareSource() async {
-    final fileName = fileCryptoOutputName?.trim();
+  Future<_FileCryptoPublicShareSource> _resolveFileCryptoShareSource() async {
+    final fileName = fileCryptoOutputName;
     final sizeBytes = fileCryptoOutputLength;
-    if (fileName == null || fileName.isEmpty || sizeBytes == null) {
-      fileCryptoSetPlainError('toolbox.crypto.public_share.no_output');
-      return null;
+    if (fileName == null || fileName.trim().isEmpty || sizeBytes == null) {
+      throw const _ShareUnavailable('toolbox.crypto.public_share.no_output');
     }
     final bytes = fileCryptoOutputBytes;
     if (bytes != null) {
       if (bytes.isEmpty || bytes.length != sizeBytes) {
-        fileCryptoSetPlainError('toolbox.crypto.public_share.file_changed');
-        return null;
+        throw const _ShareUnavailable(
+          'toolbox.crypto.public_share.file_changed',
+        );
       }
       return _FileCryptoPublicShareSource(
         fileName: fileName,
@@ -254,18 +274,17 @@ mixin FileCryptoPageOutputSharing<TConfig extends FileCryptoPageConfig>
     }
     final outputPath = fileCryptoOutputPath;
     if (outputPath == null || outputPath.trim().isEmpty || kIsWeb) {
-      fileCryptoSetPlainError('toolbox.crypto.public_share.no_output');
-      return null;
+      throw const _ShareUnavailable('toolbox.crypto.public_share.no_output');
     }
     final type = await FileSystemEntity.type(outputPath, followLinks: false);
     if (type != FileSystemEntityType.file) {
-      fileCryptoSetPlainError('toolbox.crypto.public_share.file_unavailable');
-      return null;
+      throw const _ShareUnavailable(
+        'toolbox.crypto.public_share.file_unavailable',
+      );
     }
     final actualLength = await File(outputPath).length();
     if (actualLength <= 0 || actualLength != sizeBytes) {
-      fileCryptoSetPlainError('toolbox.crypto.public_share.file_changed');
-      return null;
+      throw const _ShareUnavailable('toolbox.crypto.public_share.file_changed');
     }
     return _FileCryptoPublicShareSource(
       fileName: fileName,
@@ -344,4 +363,9 @@ mixin FileCryptoPageOutputSharing<TConfig extends FileCryptoPageConfig>
       throw const ToolboxSecurityWorkCancelledException();
     }
   }
+}
+
+final class _ShareUnavailable implements Exception {
+  const _ShareUnavailable(this.key);
+  final String key;
 }

@@ -171,7 +171,8 @@ final class CryptoNative {
   /// Parses a protected `otpauth://` URI in Rust. The URI credential remains
   /// caller-owned; the returned credential is a newly-owned protected seed
   /// handle and the byte projection contains metadata only.
-  static CryptoNativeProtectedCredentialParseResult parseAuthenticatorExtendedV1OtpAuth(
+  static CryptoNativeProtectedCredentialParseResult
+  parseAuthenticatorExtendedV1OtpAuth(
     CryptoNativeCredentialHandle protectedUri, {
     int outputCapacity = 16 * 1024,
   }) {

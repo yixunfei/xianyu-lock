@@ -14,7 +14,7 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
 
   private var pending: Request?
   private var panel: NSOpenPanel?
-  private var sources: [String: URL] = [:]
+  private let sources = Sources()
 
   override init() {
     super.init()
@@ -24,9 +24,6 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
   deinit {
     pending?.cancelIfMatching(pending?.id ?? "")
     panel?.close()
-    for source in sources.values {
-      try? FileManager.default.removeItem(at: source)
-    }
   }
 
   static func register(with registrar: FlutterPluginRegistrar) {
@@ -55,8 +52,9 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "invalid", message: "Invalid source release", details: nil))
         return
       }
-      if let source = sources.removeValue(forKey: id) {
-        try? FileManager.default.removeItem(at: source)
+      guard sources.delete(id) else {
+        result(FlutterError(code: "cleanup_pending", message: "Attachment cleanup is pending.", details: nil))
+        return
       }
       result(Self.response(id: id, status: "released"))
     case "cancel":
@@ -64,16 +62,16 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "invalid", message: "Invalid source cancellation", details: nil))
         return
       }
-      if let source = sources.removeValue(forKey: id) {
-        try? FileManager.default.removeItem(at: source)
-      }
+      let cancellation = Self.response(
+        id: id, status: "cancelled", cleanupPending: !sources.delete(id)
+      )
       if let request = pending, request.id == id {
         request.cancelIfMatching(id)
         panel?.cancel(nil)
         panel = nil
-        finish(request, value: Self.response(id: id, status: "cancelled"))
+        finish(request, value: cancellation)
       }
-      result(Self.response(id: id, status: "cancelled"))
+      result(cancellation)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -92,7 +90,7 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
       result(FlutterError(code: "invalid", message: "Invalid source limit", details: nil))
       return
     }
-    guard pending == nil, sources[id] == nil else {
+    guard pending == nil, !sources.isCopying, !sources.contains(id) else {
       result(Self.response(id: id, status: "busy"))
       return
     }
@@ -122,23 +120,20 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
         self.finish(request, value: Self.response(id: request.id, status: "invalid"))
         return
       }
+      let sources = self.sources
+      sources.begin(request.id)
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let materialized = Self.copySource(url: url, request: request)
+        let materialized = Self.copySource(url: url, id: request.id, maxBytes: request.maxBytes) {
+          request.isCancelled
+        }
         if scoped { url.stopAccessingSecurityScopedResource() }
         DispatchQueue.main.async {
-          guard let self else {
-            materialized.url.map { try? FileManager.default.removeItem(at: $0) }
-            return
-          }
-          if request.isCancelled || self.pending !== request {
-            materialized.url.map { try? FileManager.default.removeItem(at: $0) }
-            if self.pending === request { self.pending = nil }
-            return
-          }
-          if let source = materialized.url {
-            self.sources[request.id] = source
-          }
-          self.finish(request, value: materialized.response)
+          let value = sources.finish(
+            request.id, copy: materialized,
+            cancelled: request.isCancelled || self?.pending !== request
+          )
+          guard let self, self.pending === request else { return }
+          self.finish(request, value: value)
         }
       }
     }
@@ -149,16 +144,22 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
     request.complete(value)
   }
 
-  private static func copySource(url: URL, request: Request) -> Materialized {
+  static func copySource(
+    url: URL, id: String, maxBytes: Int64, isCancelled: () -> Bool
+  ) -> Materialized {
     let target = FileManager.default.temporaryDirectory
-      .appendingPathComponent("cvt-\(request.id)-\(UUID().uuidString).source", isDirectory: false)
-    var committed = false
+      .appendingPathComponent("cvt-\(id)-\(UUID().uuidString).source", isDirectory: false)
+    do {
+      // Never adopt a pre-existing file as a private copy to be removed.
+      try Data().write(to: target, options: .withoutOverwriting)
+    } catch {
+      return Materialized(status: isCancelled() ? "cancelled" : "invalid")
+    }
     var input: InputStream?
     var output: OutputStream?
     defer {
       input?.close()
       output?.close()
-      if !committed { try? FileManager.default.removeItem(at: target) }
     }
     do {
       input = InputStream(url: url)
@@ -169,13 +170,15 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
       var buffer = [UInt8](repeating: 0, count: copyBufferBytes)
       var length: Int64 = 0
       while true {
-        if request.isCancelled { return Materialized(response: response(id: request.id, status: "cancelled")) }
+        if isCancelled() { return Materialized(status: "cancelled", target: target) }
         let read = buffer.withUnsafeMutableBufferPointer { pointer in
           input.read(pointer.baseAddress!, maxLength: pointer.count)
         }
         if read < 0 { throw input.streamError ?? CopyError.invalid }
         if read == 0 { break }
-        if length > request.maxBytes - Int64(read) { return Materialized(response: response(id: request.id, status: "tooLarge")) }
+        if length > maxBytes - Int64(read) {
+          return Materialized(status: "tooLarge", target: target)
+        }
         var offset = 0
         while offset < read {
           let written = buffer.withUnsafeBufferPointer { pointer in
@@ -189,19 +192,15 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
         }
         length += Int64(read)
       }
-      guard !request.isCancelled else {
-        return Materialized(response: response(id: request.id, status: "cancelled"))
+      guard !isCancelled() else {
+        return Materialized(status: "cancelled", target: target)
       }
       guard length > 0 else {
-        return Materialized(response: response(id: request.id, status: "empty"))
+        return Materialized(status: "empty", target: target)
       }
-      committed = true
-      return Materialized(
-        response: response(id: request.id, status: "selected", path: target.path, length: length),
-        url: target
-      )
+      return Materialized(status: "selected", target: target, length: length)
     } catch {
-      return Materialized(response: response(id: request.id, status: request.isCancelled ? "cancelled" : "invalid"))
+      return Materialized(status: isCancelled() ? "cancelled" : "invalid", target: target)
     }
   }
 
@@ -242,8 +241,13 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
     return nil
   }
 
-  private static func response(id: String, status: String, path: String? = nil, length: Int64? = nil) -> [String: Any?] {
-    ["id": id, "status": status, "path": path, "length": length]
+  private static func response(
+    id: String, status: String, path: String? = nil, length: Int64? = nil,
+    cleanupPending: Bool = false
+  ) -> [String: Any?] {
+    var value: [String: Any?] = ["id": id, "status": status, "path": path, "length": length]
+    if cleanupPending { value["cleanupPending"] = true }
+    return value
   }
 
   private final class Request {
@@ -276,13 +280,63 @@ final class SecureCommunicationAttachmentSourcePlugin: NSObject, FlutterPlugin {
     }
   }
 
-  private struct Materialized {
-    let response: [String: Any?]
-    let url: URL?
+  struct Materialized {
+    let status: String
+    let target: URL?
+    let length: Int64?
 
-    init(response: [String: Any?], url: URL? = nil) {
-      self.response = response
-      self.url = url
+    fileprivate init(status: String, target: URL? = nil, length: Int64? = nil) {
+      self.status = status
+      self.target = target
+      self.length = length
+    }
+  }
+
+  // Main queue only. The worker retains this owner until both streams are
+  // closed, even if cancellation has already completed the picker request.
+  final class Sources {
+    private var copying = Set<String>()
+    private var files: [String: URL] = [:]
+    private let remove: (URL) throws -> Void
+
+    init(remove: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) {
+      self.remove = remove
+    }
+
+    deinit {
+      for file in files.values { try? remove(file) }
+    }
+
+    var isCopying: Bool { !copying.isEmpty }
+    func contains(_ id: String) -> Bool { copying.contains(id) || files[id] != nil }
+
+    func begin(_ id: String) { copying.insert(id) }
+
+    func finish(_ id: String, copy: Materialized, cancelled: Bool) -> [String: Any?] {
+      copying.remove(id)
+      files[id] = copy.target
+      if !cancelled, copy.status == "selected", let target = copy.target, let length = copy.length {
+        return SecureCommunicationAttachmentSourcePlugin.response(
+          id: id, status: "selected", path: target.path, length: length
+        )
+      }
+      return SecureCommunicationAttachmentSourcePlugin.response(
+        id: id, status: cancelled ? "cancelled" : copy.status, cleanupPending: !delete(id)
+      )
+    }
+
+    func delete(_ id: String) -> Bool {
+      guard !copying.contains(id) else { return false }
+      guard let file = files[id] else { return true }
+      do {
+        try remove(file)
+      } catch let error as CocoaError where error.code == .fileNoSuchFile {
+        // An already removed private copy is a confirmed release.
+      } catch {
+        return false
+      }
+      files.removeValue(forKey: id)
+      return true
     }
   }
 

@@ -59,12 +59,21 @@ pub(super) fn publish(file: &File, _pending: &Path, destination: &Path) -> Nativ
 
 #[cfg(windows)]
 pub(super) fn discard(file: &File, _pending: &Path) {
+    let _ = discard_selected(file);
+}
+
+#[cfg(windows)]
+pub(super) fn discard_selected(file: &File) -> NativeResult {
     use std::os::windows::io::AsRawHandle;
     let delete = 1_i32;
     // SAFETY: the live file was opened with DELETE access; deletion is bound to it.
-    unsafe {
-        SetFileInformationByHandle(file.as_raw_handle(), 4, (&raw const delete).cast(), 4);
+    let ok = unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), 4, (&raw const delete).cast(), 4)
+    };
+    if ok == 0 {
+        return Err(io_error(std::io::Error::last_os_error()));
     }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -176,6 +185,51 @@ pub(super) fn publish(file: &File, pending: &Path, destination: &Path) -> Native
     verify_named_identity(file, pending)?;
     std::fs::hard_link(pending, destination).map_err(io_error)?;
     verify_named_identity(file, destination).map_err(|_| NativeError::RecoveryRequired)
+}
+
+// Ordinary named output only. Anonymous exports continue to publish from
+// the open descriptor. Never substitute a replacing rename on older volumes.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub(super) fn publish_named(file: &File, pending: &Path, destination: &Path) -> NativeResult {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| NativeError::InvalidParameter)
+    };
+    let from = c_path(pending)?;
+    let to = c_path(destination)?;
+    verify_named_identity(file, pending)?;
+    // SAFETY: both paths are live NUL-terminated strings. RENAME_NOREPLACE
+    // is flag 1 on Linux and Android, even on older libc versions.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            1u32,
+        )
+    };
+    #[cfg(target_vendor = "apple")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return verify_named_identity(file, destination).map_err(|_| NativeError::RecoveryRequired);
+    }
+    let err = std::io::Error::last_os_error();
+    if !matches!(
+        err.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EPERM)
+    ) {
+        return Err(io_error(err));
+    }
+    publish(file, pending, destination).map_err(|err| match err {
+        NativeError::CryptoFailure => NativeError::Unavailable,
+        other => other,
+    })?;
+    discard(file, pending);
+    Ok(())
 }
 
 #[cfg(unix)]

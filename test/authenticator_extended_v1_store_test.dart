@@ -11,7 +11,9 @@ void main() {
   test('stores and unwraps the extended v1 file envelope', () async {
     final root = await Directory.systemTemp.createTemp('cvt-auth-v1-');
     addTearDown(() => root.delete(recursive: true));
-    final store = AuthenticatorExtendedV1Store(directoryProvider: () async => root);
+    final store = AuthenticatorExtendedV1Store(
+      directoryProvider: () async => root,
+    );
     final file = await store.resolveFile();
     final container = Uint8List.fromList(<int>[1, 2, 3, 4]);
     final written = await store.create(
@@ -31,7 +33,9 @@ void main() {
   test('does not open a legacy unwrapped file', () async {
     final root = await Directory.systemTemp.createTemp('cvt-auth-v1-');
     addTearDown(() => root.delete(recursive: true));
-    final store = AuthenticatorExtendedV1Store(directoryProvider: () async => root);
+    final store = AuthenticatorExtendedV1Store(
+      directoryProvider: () async => root,
+    );
     final file = await store.resolveFile();
     await file.writeAsBytes(<int>[0x43, 0x56, 0x54, 0x56, 0x4c, 0x54, 0x31]);
     expect(
@@ -56,21 +60,24 @@ void _registerFullSizeRoundTrips() {
       () async {
         final root = await Directory.systemTemp.createTemp('cvt-auth-full-');
         addTearDown(() => root.delete(recursive: true));
-        final standard = AuthenticatorV1Store(directoryProvider: () async => root);
-        final expanded = AuthenticatorExtendedV1Store(directoryProvider: () async => root);
+        final standard = AuthenticatorV1Store(
+          directoryProvider: () async => root,
+        );
+        final expanded = AuthenticatorExtendedV1Store(
+          directoryProvider: () async => root,
+        );
         final file = !extended
             ? await standard.resolveFile()
             : await expanded.resolveFile();
-        final container = Uint8List(AuthenticatorExtendedV1Store.maximumContainerBytes);
+        final container = Uint8List(
+          AuthenticatorExtendedV1Store.maximumContainerBytes,
+        );
         container[0] = 31;
         container[container.length - 1] = 47;
         final written = !extended
             ? await standard.create(file: file, encryptedContainer: container)
             : await expanded.create(file: file, encryptedContainer: container);
-        expect(
-          written.version.length,
-          container.length + (extended ? 8 : 0),
-        );
+        expect(written.version.length, container.length + (extended ? 8 : 0));
         container[0] = 53;
         if (!extended) {
           await standard.update(
@@ -79,11 +86,20 @@ void _registerFullSizeRoundTrips() {
             expectedSource: written.version,
           );
         } else {
-          await expanded.update(
-            file: file,
-            encryptedContainer: container,
-            expectedSource: written.version,
-          );
+          var previous = written;
+          for (var marker = 50; marker <= 53; marker++) {
+            container[0] = marker;
+            previous = await expanded.update(
+              file: file,
+              encryptedContainer: container,
+              expectedSource: previous.version,
+            );
+          }
+          final backup = await file.parent
+              .list()
+              .where((entity) => entity.path.endsWith('.recovery'))
+              .single;
+          expect((await expanded.read(File(backup.path))).bytes[0], 52);
         }
         final loaded = !extended
             ? (await standard.read(file)).bytes

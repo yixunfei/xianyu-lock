@@ -19,7 +19,6 @@ import '../../../features/secure_communication/application/pairing_setup_store.d
 import '../../../features/secure_communication/application/public_contact_card_rate_limiter.dart';
 import '../../../features/secure_communication/application/runtime_operation_gate.dart';
 import '../../../features/secure_communication/infrastructure/transport/secure_admitted_transport_bindings.dart';
-import '../../../features/secure_communication/infrastructure/transport/secure_transport_registry.dart';
 import '../../../features/secure_communication/infrastructure/platform/secure_communication_runtime_probe.dart';
 import '../../../features/secure_communication/infrastructure/platform/secure_communication_diagnostics.dart';
 import '../../../features/secure_communication/infrastructure/native/secure_communication_runtime_revocation.dart';
@@ -554,13 +553,6 @@ class _DurablePanelState
     }
   }
 
-  Future<void> _bindDirectTransport(SecureTransportAdapter? direct) async {
-    await _channels.bindAdmittedTransports(
-      directAdapter: direct,
-      relayAdapter: _channels.relay,
-    );
-  }
-
   @override
   void dispose() {
     _pickerBoundaryGuard.dispose();
@@ -820,6 +812,7 @@ extension _DurableChannelControls on _DurablePanelState {
         relayAllowed: transportAdmission != null,
         relayAdmission: transportAdmission,
         relayGeneration: generation,
+        revalidateRelay: revalidateRuntime,
         relayScopeCurrent: (expected, expectedGeneration) =>
             available &&
             identical(transportAdmission, expected) &&
@@ -1112,7 +1105,7 @@ extension _DurableWorkspacePresentation on _DurablePanelState {
                 admission: transportAdmission,
                 generation: generation,
                 run: (action) => _run(action),
-                onConfigured: _bindDirectTransport,
+                onConfigured: _channels.bindDirectTransport,
                 prepareReceive: receiver.prepare,
                 onReceive: (artifact, beforeDispatch) =>
                     receiveArtifact(artifact, beforeDispatch: beforeDispatch),

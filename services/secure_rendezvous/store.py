@@ -68,6 +68,7 @@ def _transactional(method):
     """Serialize state transitions on the shared SQLite connection."""
     def wrapped(self, *args, **kwargs):
         with self._lock:
+            self._ensure_available()
             self._db.execute("BEGIN IMMEDIATE")
             rejection = None
             try:
@@ -84,6 +85,7 @@ def _transactional(method):
                         self._db.rollback()
                     except BaseException:
                         # Never let another request inherit an uncertain transaction.
+                        self._failed = True
                         self._db.close()
                 raise
             if rejection is not None:
@@ -97,6 +99,8 @@ class RendezvousStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._failed = False
+        self._closed = False
         self._db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         try:
             with self._db:
@@ -156,15 +160,50 @@ class RendezvousStore:
         self._db.execute("UPDATE allocation_state SET next_route=next_route+1 WHERE id=1")
         return generation + counter.to_bytes(8, "big")
 
+    def _ensure_available(self) -> None:
+        if self._closed:
+            raise RendezvousError(503)
+        if not self._failed:
+            return
+        try:
+            # A failed rollback must not reset the deployment generation.
+            # Reopen the existing file only, without creating a new store.
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True,
+                                 isolation_level=None, check_same_thread=False)
+            try:
+                if (db.execute("PRAGMA user_version").fetchone() != (1,) or
+                        db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",) or
+                        db.execute("SELECT length(generation) FROM allocation_state WHERE id=1").fetchone() != (8,)):
+                    raise RendezvousError(503)
+                db.execute("SELECT route_digest, expires FROM rooms LIMIT 0")
+                self._db = db
+                with db:
+                    self._initialize()
+            except BaseException:
+                db.close()
+                raise
+        except (sqlite3.Error, OSError, ValueError):
+            raise RendezvousError(503) from None
+        self._failed = False
+
+    def check_health(self) -> None:
+        with self._lock:
+            self._ensure_available()
+            try:
+                self._db.execute("SELECT expires FROM rooms LIMIT 1").fetchone()
+            except sqlite3.Error:
+                raise RendezvousError(503) from None
+
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._db.close()
 
     @_transactional
     def create(self, binding_digest: bytes, ttl: int = MAX_TTL) -> RoomCredentials:
         if not isinstance(binding_digest, bytes) or len(binding_digest) != 32 or not any(binding_digest):
             raise RendezvousError(400, "invalid binding digest")
-        if not isinstance(ttl, int) or ttl <= 0 or ttl > MAX_TTL:
+        if type(ttl) is not int or ttl <= 0 or ttl > MAX_TTL:
             raise RendezvousError(400, "invalid lifetime")
         now = self._now
         self._purge(now)

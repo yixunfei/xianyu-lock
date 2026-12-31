@@ -21,31 +21,36 @@ final class SecureCommunicationSessionPicker extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       const SizedBox(height: 12),
-      DropdownButtonFormField<String>(
-        key: ValueKey(selected),
-        initialValue: selected,
-        isExpanded: true,
+      InputDecorator(
+        isEmpty: selected == null,
         decoration: InputDecoration(
           labelText: AppI18n(Localizations.localeOf(context).languageCode).t(
             'toolbox.crypto.secure_communication.session_picker.conversation',
           ),
         ),
-        items: [
-          for (var index = 0; index < keys.length; index++)
-            DropdownMenuItem(
-              value: keys[index],
-              child: Text(
-                _label(context, index, keys[index]),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-        onChanged: enabled
-            ? (key) {
-                if (key != null) onSelected(key);
-              }
-            : null,
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            isExpanded: true,
+            isDense: true,
+            value: selected,
+            items: [
+              for (var index = 0; index < keys.length; index++)
+                DropdownMenuItem(
+                  value: keys[index],
+                  child: Text(
+                    _label(context, index, keys[index]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: enabled
+                ? (key) {
+                    if (key != null) onSelected(key);
+                  }
+                : null,
+          ),
+        ),
       ),
       if (onAdd != null)
         Align(

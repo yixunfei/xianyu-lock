@@ -12,6 +12,17 @@ void main() {
       platform.exportContainer(sourcePath: 'test.hc', fileName: 'test.hc');
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test('provider cancellation targets only its own staging source', () async {
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    await platform.cancelExport('session_A/test.hc');
+    expect(calls.single.method, 'cancelExport');
+    expect((calls.single.arguments as Map)['sourcePath'], 'session_A/test.hc');
+  });
+
   test('only an explicit cancellation is returned as false', () async {
     messenger.setMockMethodCallHandler(
       channel,

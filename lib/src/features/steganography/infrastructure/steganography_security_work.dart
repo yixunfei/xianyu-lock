@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
 import '../../../services/toolbox_crypto_service.dart';
 import '../../../services/toolbox_security_work_admission_controller.dart';
 import '../../../services/toolbox_steganography_service.dart';
+import 'media_format_detector.dart';
+import 'wav_input_inspector.dart';
+import 'wav_pcm16_normalizer.dart';
 
 enum StegoSecurityWorkStage {
   payloadKdf,
@@ -31,12 +35,42 @@ String nextStegoAdmissionOperationId(String action) {
   return 'stego-$action-$_stegoAdmissionSequence';
 }
 
+int _wavWorkBytes(Uint8List? source, StegoSecurityWorkStage stage) {
+  if (source == null ||
+      !SteganographyMediaFormatDetector.looksLikeWav(source)) {
+    return 0;
+  }
+  final descriptor = const SteganographyWavInputInspector().inspect(source);
+  // Eligibility depends on actual samples. Reserve its bitmap even for PCM.
+  final bitmap = (descriptor.decodedFrames * descriptor.channels + 7) ~/ 8;
+  if (!descriptor.requiresPcm16Normalization) return bitmap;
+  final output =
+      SteganographyWavPcm16Normalizer.pcm16HeaderBytes +
+      descriptor.decodedPcm16Bytes;
+  if (output > ToolboxSteganographyService.maxTailCarrierBytes) {
+    throw const ToolboxSteganographyException(
+      'Normalized WAV exceeds its resource budget.',
+      code: ToolboxSteganographyErrorCode.resourceLimit,
+    );
+  }
+  final scratch = SteganographyWavPcm16Normalizer().nativeScratchBytesFor(
+    descriptor.codecId,
+  );
+  // The transform also owns the modified PCM buffer. Capacity retains the
+  // original selection in addition to the two worker copies charged below.
+  final extra = stage == StegoSecurityWorkStage.transformCarrier
+      ? output
+      : source.length;
+  return output + extra + scratch + bitmap;
+}
+
 ToolboxSecurityWorkSpec buildStegoWorkSpec({
   required String operationId,
   required StegoSecurityWorkStage stage,
   required int inputBytes,
   required int outputBytes,
   required int carrierBytes,
+  Uint8List? carrierSource,
   required int decodedPixelBytes,
   required int keyFileBytes,
   required int kdfMemoryBytes,
@@ -51,6 +85,7 @@ ToolboxSecurityWorkSpec buildStegoWorkSpec({
       outputBytes < 0 ||
       outputBytes > outputMaximumBytes ||
       carrierBytes < 0 ||
+      (carrierSource != null && carrierBytes != carrierSource.length) ||
       carrierBytes > ToolboxSteganographyService.maxTailCarrierBytes ||
       decodedPixelBytes < 0 ||
       decodedPixelBytes > ToolboxSteganographyService.maxImagePixels * 4 ||
@@ -91,11 +126,14 @@ ToolboxSecurityWorkSpec buildStegoWorkSpec({
     StegoSecurityWorkStage.fingerprintCarrier => carrierBytes * 2,
     StegoSecurityWorkStage.hashInput => inputBytes * 2,
     StegoSecurityWorkStage.capacityCarrier =>
-      carrierBytes * 2 + decodedPixelBytes * 3,
+      carrierBytes * 2 +
+          decodedPixelBytes * 3 +
+          _wavWorkBytes(carrierSource, stage),
     StegoSecurityWorkStage.inspectCarrier =>
       carrierBytes * 2 + decodedPixelBytes * 3,
     StegoSecurityWorkStage.transformCarrier =>
       carrierBytes * _stegoCarrierTransformCopies +
+          _wavWorkBytes(carrierSource, stage) +
           decodedPixelBytes * 4 +
           inputBytes * 2,
     StegoSecurityWorkStage.extractEnvelope =>
@@ -148,6 +186,7 @@ ToolboxSecurityWorkSpec buildStegoWorkSpecForTesting({
   required int inputBytes,
   int outputBytes = 0,
   int carrierBytes = 0,
+  Uint8List? carrierSource,
   int decodedPixelBytes = 0,
   int keyFileBytes = 0,
   int kdfMemoryBytes = 0,
@@ -159,6 +198,7 @@ ToolboxSecurityWorkSpec buildStegoWorkSpecForTesting({
   inputBytes: inputBytes,
   outputBytes: outputBytes,
   carrierBytes: carrierBytes,
+  carrierSource: carrierSource,
   decodedPixelBytes: decodedPixelBytes,
   keyFileBytes: keyFileBytes,
   kdfMemoryBytes: kdfMemoryBytes,

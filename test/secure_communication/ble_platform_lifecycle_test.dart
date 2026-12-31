@@ -8,6 +8,18 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastru
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('native receive budget reserves time for delivery', () async {
+    _messenger.setMockMethodCallHandler(_channel, (call) async {
+      expect(call.method, 'receiveFrames');
+      expect((call.arguments as Map)['timeoutMillis'], lessThan(2000));
+      return _frames();
+    });
+    addTearDown(() => _messenger.setMockMethodCallHandler(_channel, null));
+    expect(
+      await _adapter().receiveFrames(timeout: const Duration(seconds: 2)),
+      _frames(),
+    );
+  });
   _progressChannel();
   _cancellationChannel();
   _cancelStopsPolling();
@@ -25,7 +37,7 @@ MethodChannelSecureBlePlatformAdapter _adapter() =>
 List<Uint8List> _frames() => SecureCapsuleFragmenter.fragment(
   streamId: 1,
   capsule: Uint8List(20),
-  maximumPayload: 480,
+  maximumPayload: 478,
 ).map((frame) => frame.encode()).toList();
 
 void _progressChannel() {

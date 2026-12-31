@@ -1,3 +1,5 @@
+import '../../i18n/app_i18n.dart';
+
 import 'package:flutter/material.dart';
 
 import 'dart:typed_data';
@@ -63,16 +65,20 @@ final class _CommunicationExchangeReturnState
   }
 
   String _label(BuildContext context) {
-    final chinese = Localizations.localeOf(context).languageCode == 'zh';
+    final i18n = AppI18n(Localizations.localeOf(context).languageCode);
     return switch (_payload?.kind) {
-      SecureCommunicationExchangeKind.contactCard =>
-        chinese ? '导入联系人卡片' : 'Import contact card',
-      SecureCommunicationExchangeKind.identityRecovery =>
-        chinese ? '导入身份恢复包' : 'Import identity recovery',
-      SecureCommunicationExchangeKind.publicIdentity =>
-        chinese ? '导入公开身份' : 'Import public identity',
-      SecureCommunicationExchangeKind.artifact =>
-        chinese ? '返回通信模块' : 'Return to communication',
+      SecureCommunicationExchangeKind.contactCard => i18n.t(
+        'toolbox.crypto.secure_communication.exchange.import_contact',
+      ),
+      SecureCommunicationExchangeKind.identityRecovery => i18n.t(
+        'toolbox.crypto.secure_communication.pairing_controls.action_import_recovery',
+      ),
+      SecureCommunicationExchangeKind.publicIdentity => i18n.t(
+        'toolbox.crypto.secure_communication.exchange.import_identity',
+      ),
+      SecureCommunicationExchangeKind.artifact => i18n.t(
+        'toolbox.crypto.secure_communication.exchange.back',
+      ),
       null => '',
     };
   }

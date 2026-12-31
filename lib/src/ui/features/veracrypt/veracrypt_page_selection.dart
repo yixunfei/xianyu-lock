@@ -31,6 +31,13 @@ mixin VeraCryptPageSelection<TConfig extends VeraCryptPageConfig>
       if (!veraCryptIsOpenPickerTrustCurrent(pickerTrustEpoch)) {
         return;
       }
+      if (!await veraCryptReleaseWorkspaceForChange() ||
+          !veraCryptIsOpenPickerTrustCurrent(pickerTrustEpoch)) {
+        if (mounted && veraCryptIsOpenPickerTrustCurrent(pickerTrustEpoch)) {
+          setState(() => veraCryptBusy = false);
+        }
+        return;
+      }
       operationEpoch = veraCryptBeginSensitiveOperation();
       final inspection = await veraCryptService.inspectFile(
         file: File(file.path),
@@ -87,15 +94,6 @@ mixin VeraCryptPageSelection<TConfig extends VeraCryptPageConfig>
     required ToolboxVeraCryptWorkspaceManifest? pendingJournal,
     required VeraCryptManagementAdmission managementAdmission,
   }) {
-    final previousWorkspace = veraCryptWorkspaceManifest;
-    if (previousWorkspace != null &&
-        previousWorkspace.workspaceId != pendingJournal?.workspaceId) {
-      unawaited(
-        veraCryptWorkspaceManager
-            .abandonIfSafe(previousWorkspace.workspaceId)
-            .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-      );
-    }
     setState(() {
       veraCryptResult = inspection;
       veraCryptUnlockResult = null;

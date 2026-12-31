@@ -4,18 +4,33 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../../../../core/io/publish_new_file.dart';
 import 'authenticator_file_store_contracts.dart';
 import 'authenticator_file_store_internal.dart';
 import 'authenticator_file_store_recovery_inspection.dart';
 
 @internal
 mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
+  /// A competing restore can claim the name after the last asynchronous check.
+  /// This also protects the previous version when a rollback races a new save.
+  void authFileMoveToVacantPath(File source, File destination) {
+    try {
+      publishNewFile(source, destination);
+    } on PathExistsException {
+      throw const ToolboxAuthenticatorRepositoryFileStoreException(
+        ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+        'Authenticator destination is no longer available.',
+      );
+    }
+  }
+
   Future<ToolboxAuthenticatorRepositoryFileWriteResult> writeAtomically({
     required File file,
     required Uint8List bytes,
     required ToolboxAuthenticatorRepositoryFileVersion? expectedSource,
     required ToolboxAuthenticatorRepositoryFileAuthenticator
     candidateAuthenticator,
+    bool rotateVerifiedRecovery = false,
   }) async {
     authFileValidateConfiguration();
     authFileValidateCandidateSize(bytes);
@@ -29,6 +44,14 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
     );
     try {
       await authFileAcquireWriteLocks(state, expectedSource);
+      if (rotateVerifiedRecovery &&
+          expectedSource == null &&
+          await authFileRecoveryCandidateCount(file) != 0) {
+        throw const ToolboxAuthenticatorRepositoryFileStoreException(
+          ToolboxAuthenticatorRepositoryFileStoreError.conflict,
+          'Review existing Authenticator recovery candidates before creation.',
+        );
+      }
       await authFileRequireSidecarCapacity(
         target: file,
         reservedLengths: <int>[
@@ -43,12 +66,22 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
         authenticator: candidateAuthenticator,
       );
       await Future<void>.sync(() => beforeTargetRenameForTesting?.call(file));
-      await authFilePrepareSourceForCommit(state, expectedSource);
+      final previous = rotateVerifiedRecovery && expectedSource != null
+          ? await authFileFindManagedRecovery(file, expectedSource)
+          : null;
+      await authFilePrepareSourceForCommit(
+        state,
+        expectedSource,
+        rotateVerifiedRecovery ? candidateVersion : null,
+      );
       await authFileCommitCandidate(
         state: state,
         candidateVersion: candidateVersion,
         authenticator: candidateAuthenticator,
       );
+      if (previous != null) {
+        await authFileRetireManagedRecovery(state, previous, candidateVersion);
+      }
       return ToolboxAuthenticatorRepositoryFileWriteResult(
         version: candidateVersion,
         previousVersion: state.previousVersion,
@@ -108,7 +141,26 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
   }) async {
     final pending = await authFileCreatePendingSidecar(state.target);
     state.pending = pending;
-    await authFileWriteBytesBounded(pending, bytes);
+    try {
+      await authFileWriteBytesBounded(pending, bytes);
+    } on Object {
+      // Only this transaction's exclusively created, still empty leaf can be
+      // reclaimed. Detach it before inspecting what was actually moved.
+      try {
+        if (await pending.length() == 0) {
+          final detached = File('${pending.path}.empty');
+          authFileMoveToVacantPath(pending, detached);
+          if (await detached.length() == 0) {
+            await detached.delete();
+          } else {
+            authFileMoveToVacantPath(detached, pending);
+          }
+        }
+      } on Object {
+        // Retain any ambiguous copy for review. Preserve the write error.
+      }
+      rethrow;
+    }
     final persisted = await authFileReadSnapshot(pending);
     try {
       if (!persisted.version.matches(candidateVersion)) {
@@ -130,6 +182,7 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
   Future<void> authFilePrepareSourceForCommit(
     AuthenticatorAtomicWriteState state,
     ToolboxAuthenticatorRepositoryFileVersion? expectedSource,
+    ToolboxAuthenticatorRepositoryFileVersion? successor,
   ) async {
     if (expectedSource == null) {
       if (await state.target.exists()) {
@@ -147,9 +200,11 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
         'Authenticator repository changed while the save was pending.',
       );
     }
-    final recovery = await authFileNewSidecar(state.target, 'recovery');
+    final recovery = successor == null
+        ? await authFileNewSidecar(state.target, 'recovery')
+        : await authFileManagedPath(state.target, expectedSource, successor);
     state.transactionRecovery = recovery;
-    await state.target.rename(recovery.path);
+    authFileMoveToVacantPath(state.target, recovery);
     state.sourceMoved = true;
     final movedSource = await authFileReadVersion(recovery);
     if (!movedSource.matches(expectedSource)) {
@@ -157,6 +212,30 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
         ToolboxAuthenticatorRepositoryFileStoreError.conflict,
         'Authenticator repository changed during recovery rename.',
       );
+    }
+  }
+
+  Future<void> authFileRetireManagedRecovery(
+    AuthenticatorAtomicWriteState state,
+    AuthenticatorManagedRecovery previous,
+    ToolboxAuthenticatorRepositoryFileVersion committed,
+  ) async {
+    // The new target and the latest recovery are both committed. Failure to
+    // retire an older transaction must never roll this write back.
+    try {
+      await Future<void>.sync(
+        () => beforeSidecarDeleteForTesting?.call(previous.file, 0),
+      );
+      if (!(await authFileReadVersion(state.target)).matches(committed) ||
+          !(await authFileReadVersion(state.transactionRecovery!))
+              .matches(state.previousVersion!) ||
+          !(await authFileReadVersion(previous.file))
+              .matches(previous.version)) {
+        return;
+      }
+      await previous.file.delete();
+    } on Object {
+      // Leave an unverifiable copy for explicit review.
     }
   }
 
@@ -171,7 +250,7 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
         'Authenticator repository target was recreated during commit.',
       );
     }
-    await state.pending!.rename(state.target.path);
+    authFileMoveToVacantPath(state.pending!, state.target);
     state.pending = null;
     state.candidateMoved = true;
     await Future<void>.sync(
@@ -203,7 +282,7 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
     if (state.candidateMoved && await state.target.exists()) {
       try {
         final failed = await authFileNewSidecar(state.target, 'failed');
-        await state.target.rename(failed.path);
+        authFileMoveToVacantPath(state.target, failed);
       } on Object {
         // Leave an ambiguous target and all sidecars for explicit recovery.
       }
@@ -220,7 +299,7 @@ mixin AuthenticatorFileStoreWrite on AuthenticatorFileStoreRecoveryInspection {
       if (!(await authFileReadVersion(recovery)).matches(expectedSource)) {
         return;
       }
-      await recovery.rename(state.target.path);
+      authFileMoveToVacantPath(recovery, state.target);
       await authFileFlush(state.target);
     } on Object {
       // The recovery remains in place if restoration cannot be proven safe.

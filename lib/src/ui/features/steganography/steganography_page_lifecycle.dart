@@ -30,6 +30,15 @@ mixin SteganographyPageLifecycle<TConfig extends SteganographyPageConfig>
       steganographyUseKeyFiles = true;
     }
     WidgetsBinding.instance.addObserver(this);
+    unawaited(
+      steganographyDecodeFailureTracker.ready.then((_) {
+        if (mounted &&
+            (steganographySourceBytes != null ||
+                steganographySourceFilePath != null)) {
+          setState(() {});
+        }
+      }),
+    );
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null) {
       steganographyNativePromptCoordinator.updateLifecycle(

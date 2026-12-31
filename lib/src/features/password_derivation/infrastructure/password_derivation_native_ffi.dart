@@ -50,7 +50,7 @@ final class NativePasswordDerivationBackend
         }
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
-      throw StateError('Mapping cancelled.');
+      throw const PasswordDerivationCancelled();
     } finally {
       if (_jobs.remove(job)) destroyJobNative(job);
       key.asTypedList(length).fillRange(0, length, 0);
@@ -98,14 +98,14 @@ final class NativePasswordDerivationBackend
       calloc.free(output);
     }
     try {
-      while (true) {
+      while (_jobs.contains(job)) {
         final handles = _poll(job);
         if (handles != null) return _adoptAll(handles);
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
+      throw const PasswordDerivationCancelled();
     } finally {
-      _jobs.remove(job);
-      destroyJobNative(job);
+      if (_jobs.remove(job)) destroyJobNative(job);
     }
   }
 

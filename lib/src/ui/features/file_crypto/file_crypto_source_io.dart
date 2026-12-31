@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as path;
 
+import '../../../services/picker_cache_copy.dart';
 import 'file_crypto_android_content_uri.dart';
 import 'file_crypto_android_document_picker.dart';
 import 'file_crypto_page_dependencies.dart';
@@ -126,6 +127,7 @@ final class _FileCryptoPlatformPickerSelection
   @override
   void wipeProviderBytes() {
     wipeCryptoPlatformFileBytes(file);
+    unawaited(takePickerCacheCopy(file)?.dispose());
   }
 }
 
@@ -240,17 +242,10 @@ Future<_FileCryptoRawPickerSelection?> _invokeFileCryptoPicker({
           ? null
           : _FileCryptoAndroidPickerSelection(document);
     }
-    final picked = await FilePicker.pickFiles(
-      lockParentWindow: true,
-      allowMultiple: false,
+    final file = await pickScopedPlatformFile(
       type: allowedExtensions == null ? FileType.any : FileType.custom,
       allowedExtensions: allowedExtensions,
-      withData: false,
-      withReadStream: true,
     );
-    final file = picked != null && picked.files.isNotEmpty
-        ? picked.files.first
-        : null;
     return file == null ? null : _FileCryptoPlatformPickerSelection(file);
   });
 }
@@ -455,13 +450,21 @@ Future<FileCryptoSourceDescriptor> _materializeFileCryptoPlatformDescriptor(
           'Input file changed before the operation started.',
         );
       }
-      return FileCryptoSourceDescriptor(
-        name: name,
-        declaredLength: diskLength,
-        path: absolutePath,
-        readStream: null,
-        providerBytes: null,
-      );
+      final copy = takePickerCacheCopy(file);
+      try {
+        return FileCryptoSourceDescriptor(
+          name: name,
+          declaredLength: diskLength,
+          path: copy == null
+              ? absolutePath
+              : await copy.moveToSession(await fileCryptoTempSession()),
+          readStream: null,
+          providerBytes: null,
+          ownedTemporaryPath: copy != null,
+        );
+      } finally {
+        if (copy != null) await copy.dispose();
+      }
     } finally {
       wipeCryptoPlatformFileBytes(file);
     }

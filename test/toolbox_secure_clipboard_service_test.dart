@@ -41,6 +41,12 @@ void main() {
     clients.clear();
   });
 
+  _registerStaleReadAndDurationTests();
+  _registerOverlappingFailures();
+  _registerUnsubmittedCopyTests();
+  _registerStaggeredWriteTests();
+  _registerLateWriteDuringClearTests();
+  _registerExpiryDuringWriteTests();
   _registerStrictUTF8PreflightCountsScalarsAndRejectsMalformedText();
 
   _registerRequestIDsAreRejectedBeforeTextReachesAnyWriter();
@@ -713,4 +719,405 @@ Map<String, Object?> _writeResult(String status, {String? ownershipId}) {
     'ownershipId': ownershipId ?? List<String>.filled(43, 'a').join(),
     'cleanupScheduled': true,
   };
+}
+
+void _registerOverlappingFailures() {
+  const capabilities = ToolboxSecureClipboardCapabilities.ordinaryFallback();
+  const ttl = Duration(seconds: 1);
+  for (final timedOut in [false, true]) {
+    testWidgets(
+      'overlapping failed writes settle before cleanup, timeout=$timedOut',
+      (tester) async {
+        final first = Completer<void>();
+        final second = Completer<void>();
+        var clipboard = '';
+        var clears = 0;
+        final client = createClient(
+          methodTimeout: ttl,
+          ordinaryWriter: (value) async {
+            if (value == 'first') await first.future;
+            if (value == 'second') await second.future;
+            if (value.isEmpty) clears++;
+            clipboard = value;
+          },
+          ordinaryReader: () async => clipboard,
+        );
+        Future<ToolboxClipboardWriteResult> copy(String text) =>
+            client.writeOrdinaryOwned(
+              text: text,
+              ttl: ttl,
+              requestId: client.createRequestId(),
+              capabilities: capabilities,
+            );
+        expect((await copy('original')).wasWritten, isTrue);
+        await tester.pump(const Duration(milliseconds: 700));
+        final older = copy('first');
+        if (timedOut) {
+          await tester.pump(ttl);
+          expect((await older).wasWritten, isFalse);
+          expect(clipboard, '');
+        }
+        final newer = copy('second');
+        await tester.pump(const Duration(milliseconds: 450));
+        if (timedOut) {
+          first.complete();
+          await tester.pump();
+          expect(clipboard, 'first');
+          second.completeError(StateError('second failed'));
+        } else {
+          second.completeError(StateError('second failed'));
+          await tester.pump();
+          expect(clipboard, 'original');
+          expect(clears, 0);
+          first.completeError(StateError('first failed'));
+        }
+        await tester.pump();
+        expect((await older).wasWritten, isFalse);
+        expect((await newer).wasWritten, isFalse);
+        expect(clipboard, '');
+        expect(clears, timedOut ? 2 : 1);
+        await client.dispose();
+      },
+    );
+  }
+}
+
+const _fallbackTtl = Duration(seconds: 30);
+
+Future<ToolboxClipboardWriteResult> _copyFallback(
+  ToolboxSecureClipboardClient client,
+  String value,
+) => client.writeOrdinaryOwned(
+  text: value,
+  ttl: _fallbackTtl,
+  requestId: client.createRequestId(),
+  capabilities: const ToolboxSecureClipboardCapabilities.ordinaryFallback(),
+);
+
+void _registerUnsubmittedCopyTests() {
+  for (final scenario in ['same text', 'different text', 'lost receipt']) {
+    testWidgets('superseded unsent copy never clears: $scenario', (
+      tester,
+    ) async {
+      final cleared = Completer<void>();
+      var clipboard = '';
+      final writes = <String>[];
+      final client = createClient(
+        ordinaryReader: () async => clipboard,
+        ordinaryWriter: (value) async {
+          writes.add(value);
+          if (value == 'C') {
+            if (scenario == 'lost receipt') clipboard = value;
+            throw StateError('write failed');
+          }
+          clipboard = value;
+          if (value.isEmpty) await cleared.future;
+        },
+      );
+      await _copyFallback(client, 'A');
+      await tester.pump(_fallbackTtl);
+      expect(clipboard, '');
+      final skipped = _copyFallback(client, 'B');
+      final failed = _copyFallback(client, 'C');
+      final external = scenario == 'different text' ? 'outside' : 'B';
+      clipboard = external;
+      cleared.complete();
+      await tester.pump();
+      expect(
+        (await skipped).status,
+        ToolboxClipboardWriteStatus.knownNotWritten,
+      );
+      expect((await failed).status, ToolboxClipboardWriteStatus.indeterminate);
+      final committed = scenario == 'lost receipt';
+      expect(writes, ['A', '', 'C', if (committed) '']);
+      expect(clipboard, committed ? '' : external);
+      expect(client.cleanupUnconfirmed.value, isFalse);
+    });
+  }
+
+  testWidgets('waiting for a clear times out before submitting a copy', (
+    tester,
+  ) async {
+    final cleared = Completer<void>();
+    var clipboard = '';
+    final writes = <String>[];
+    final client = createClient(
+      clearTimeout: const Duration(seconds: 1),
+      ordinaryReader: () async => clipboard,
+      ordinaryWriter: (value) async {
+        writes.add(value);
+        clipboard = value;
+        if (value.isEmpty) await cleared.future;
+      },
+    );
+    await _copyFallback(client, 'A');
+    await tester.pump(_fallbackTtl);
+    final queued = _copyFallback(client, 'B');
+    clipboard = 'B';
+    await tester.pump(const Duration(milliseconds: 101));
+    expect((await queued).status, ToolboxClipboardWriteStatus.knownNotWritten);
+    cleared.complete();
+    await tester.pump();
+    expect(writes, ['A', '']);
+    expect(clipboard, 'B');
+  });
+}
+
+void _registerStaggeredWriteTests() {
+  for (final scenario in ['failed', 'successful', 'external replacement']) {
+    testWidgets('staggered writes outlast expiry wait: $scenario', (
+      tester,
+    ) async {
+      final first = Completer<void>();
+      final second = Completer<void>();
+      var clipboard = '';
+      var writes = 0;
+      var clears = 0;
+      final client = createClient(
+        methodTimeout: const Duration(seconds: 5),
+        clearTimeout: const Duration(seconds: 2),
+        ordinaryReader: () async => clipboard,
+        ordinaryWriter: (value) async {
+          if (value.isEmpty) {
+            clears++;
+          } else if (++writes == 2) {
+            await first.future;
+          } else if (writes == 3) {
+            await second.future;
+          }
+          clipboard = value;
+        },
+      );
+      await _copyFallback(client, 'A');
+      await tester.pump(const Duration(milliseconds: 29700));
+      final older = _copyFallback(client, 'B');
+      await tester.pump(const Duration(milliseconds: 3300));
+      final success = scenario == 'successful';
+      final newer = _copyFallback(client, success ? 'A' : 'C');
+      await tester.pump(const Duration(seconds: 1));
+      first.completeError(StateError('first failed'));
+      await tester.pump(const Duration(milliseconds: 3200));
+      expect((await older).wasWritten, isFalse);
+      expect(clipboard, 'A');
+      expect(clears, 0);
+      final external = scenario == 'external replacement';
+      if (external) clipboard = 'outside';
+      if (success) {
+        second.complete();
+      } else {
+        second.completeError(StateError('second failed'));
+      }
+      await tester.pump();
+      expect((await newer).wasWritten, success);
+      expect(clipboard, success ? 'A' : (external ? 'outside' : ''));
+      expect(clears, success || external ? 0 : 1);
+      expect(client.cleanupUnconfirmed.value, isFalse);
+      await client.dispose();
+    });
+  }
+}
+
+void _registerLateWriteDuringClearTests() {
+  for (final replaced in [false, true]) {
+    testWidgets('late write during clear receipt, replaced=$replaced', (
+      tester,
+    ) async {
+      final pending = Completer<void>();
+      final cleared = Completer<void>();
+      var clipboard = '';
+      var clears = 0;
+      final client = createClient(
+        methodTimeout: const Duration(seconds: 5),
+        clearTimeout: const Duration(seconds: 2),
+        ordinaryReader: () async => clipboard,
+        ordinaryWriter: (value) async {
+          if (value == 'B') await pending.future;
+          clipboard = value;
+          if (value.isEmpty && ++clears == 1) await cleared.future;
+        },
+      );
+      await _copyFallback(client, 'A');
+      await tester.pump(const Duration(seconds: 29));
+      final late = _copyFallback(client, 'B');
+      await tester.pump(const Duration(milliseconds: 5100));
+      expect((await late).status, ToolboxClipboardWriteStatus.indeterminate);
+      expect(clipboard, '');
+      pending.complete();
+      await tester.pump();
+      expect(clipboard, 'B');
+      expect(clears, 1);
+      if (replaced) clipboard = 'outside';
+      cleared.complete();
+      await tester.pump();
+      expect(clipboard, replaced ? 'outside' : '');
+      expect(clears, replaced ? 1 : 2);
+      expect(client.cleanupUnconfirmed.value, isFalse);
+    });
+  }
+}
+
+void _registerExpiryDuringWriteTests() {
+  const capabilities = ToolboxSecureClipboardCapabilities.ordinaryFallback();
+  const ttl = Duration(seconds: 1);
+  for (final scenario in [
+    'failed write',
+    'successful write',
+    'same text rewritten',
+    'external replacement',
+    'timeout and late success',
+  ]) {
+    testWidgets('ordinary expiry during a second write: $scenario', (
+      tester,
+    ) async {
+      final pending = Completer<void>();
+      var clipboard = '';
+      var writes = 0;
+      var clears = 0;
+      final client = createClient(
+        methodTimeout: ttl,
+        ordinaryWriter: (value) async {
+          if (value.isEmpty) {
+            clears++;
+          } else if (++writes == 2) {
+            await pending.future;
+          }
+          clipboard = value;
+        },
+        ordinaryReader: () async => clipboard,
+      );
+      Future<ToolboxClipboardWriteResult> copy(String text) =>
+          client.writeOrdinaryOwned(
+            text: text,
+            ttl: ttl,
+            requestId: client.createRequestId(),
+            capabilities: capabilities,
+          );
+
+      expect((await copy('A')).wasWritten, isTrue);
+      await tester.pump(const Duration(milliseconds: 700));
+      final next = scenario == 'same text rewritten' ? 'A' : 'B';
+      final second = copy(next);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(writes, 2);
+      expect(clipboard, 'A');
+      expect(clears, 0);
+
+      switch (scenario) {
+        case 'failed write':
+        case 'external replacement':
+          final replaced = scenario == 'external replacement';
+          if (replaced) clipboard = 'external';
+          pending.completeError(StateError('write failed'));
+          await tester.pump();
+          expect(
+            (await second).status,
+            ToolboxClipboardWriteStatus.indeterminate,
+          );
+          expect(clipboard, replaced ? 'external' : '');
+          expect(clears, replaced ? 0 : 1);
+        case 'successful write':
+        case 'same text rewritten':
+          pending.complete();
+          await tester.pump();
+          expect((await second).wasWritten, isTrue);
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(clipboard, next);
+          expect(clears, 0);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(clipboard, '');
+          expect(clears, 1);
+        case 'timeout and late success':
+          await tester.pump(ttl);
+          expect(
+            (await second).status,
+            ToolboxClipboardWriteStatus.indeterminate,
+          );
+          expect(clipboard, '');
+          expect(clears, 1);
+          pending.complete();
+          await tester.pump();
+          expect(clipboard, '');
+          expect(clears, 2);
+      }
+      await client.dispose();
+    });
+  }
+}
+
+void _registerStaleReadAndDurationTests() {
+  for (final next in ['A', 'B']) {
+    test(
+      'a delayed quarantine read cannot erase a newer write of $next',
+      () async {
+        final reading = Completer<void>();
+        final read = Completer<String?>();
+        var clipboard = '';
+        var fail = true;
+        final client = createClient(
+          ordinaryWriter: (value) async {
+            clipboard = value;
+            if (fail) {
+              fail = false;
+              throw StateError('missing receipt');
+            }
+          },
+          ordinaryReader: () {
+            if (reading.isCompleted) return Future.value(clipboard);
+            reading.complete();
+            return read.future;
+          },
+        );
+        Future<ToolboxClipboardWriteResult> copy(String text) =>
+            client.writeOrdinaryOwned(
+              text: text,
+              ttl: const Duration(seconds: 30),
+              requestId: client.createRequestId(),
+              capabilities:
+                  const ToolboxSecureClipboardCapabilities.ordinaryFallback(),
+            );
+        final older = copy('A');
+        await reading.future;
+        expect((await copy(next)).wasWritten, isTrue);
+        read.complete('A');
+        await older;
+        await _pumpEventQueue();
+        expect(clipboard, next);
+      },
+    );
+  }
+  test(
+    'clipboard duration rejects fractional seconds including microseconds',
+    () async {
+      var writes = 0;
+      final client = createClient(
+        ordinaryWriter: (_) async {
+          writes++;
+        },
+      );
+      for (final micros in [-1000000, 0, 1, 1000001, 600000001, 601000000]) {
+        await expectLater(
+          client.writeOrdinaryOwned(
+            text: 'test',
+            ttl: Duration(microseconds: micros),
+            requestId: client.createRequestId(),
+            capabilities:
+                const ToolboxSecureClipboardCapabilities.ordinaryFallback(),
+          ),
+          throwsA(isA<ToolboxSecureClipboardException>()),
+        );
+      }
+      expect(writes, 0);
+      for (final seconds in [1, 600]) {
+        final result = await client.writeOrdinaryOwned(
+          text: 'test',
+          ttl: Duration(seconds: seconds),
+          requestId: client.createRequestId(),
+          capabilities:
+              const ToolboxSecureClipboardCapabilities.ordinaryFallback(),
+        );
+        expect(result.wasWritten, isTrue);
+      }
+      expect(writes, 2);
+    },
+  );
 }

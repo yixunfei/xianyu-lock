@@ -1,3 +1,4 @@
+import '../../../services/picker_cache_copy.dart';
 import 'hash_check_page_dependencies.dart';
 
 enum HashInputMode { text, file }
@@ -135,6 +136,7 @@ class HashPickedFile {
     required this.path,
     required this._stream,
     required this._fallbackBytes,
+    required this._pickerCopy,
   });
 
   factory HashPickedFile.fromPlatformFile(PlatformFile file) {
@@ -189,6 +191,7 @@ class HashPickedFile {
         path: nativePath,
         stream: stream,
         fallbackBytes: fallbackBytes,
+        pickerCopy: takePickerCacheCopy(file),
       );
     } finally {
       // The returned descriptor owns either a path/stream capability or a
@@ -202,6 +205,7 @@ class HashPickedFile {
   final String? path;
   Stream<List<int>>? _stream;
   Uint8List? _fallbackBytes;
+  final PickerCacheCopy? _pickerCopy;
   bool _streamConsumed = false;
 
   bool get requiresReselection => path == null && _streamConsumed;
@@ -236,6 +240,7 @@ class HashPickedFile {
     _streamConsumed = true;
     _stream = null;
     releaseConsumedBytes();
+    unawaited(_pickerCopy?.dispose());
   }
 }
 

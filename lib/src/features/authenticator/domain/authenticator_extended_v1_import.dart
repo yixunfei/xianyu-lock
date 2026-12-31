@@ -34,7 +34,8 @@ final class AuthenticatorExtendedV1ImportMetadata {
 
   bool get hasUnknownParameters => unknownParameterNames.isNotEmpty;
 
-  bool get hasWeakSeed => seedByteLength < authenticatorExtendedV1MinimumRfcSecretBytes;
+  bool get hasWeakSeed =>
+      seedByteLength < authenticatorExtendedV1MinimumRfcSecretBytes;
 
   bool get isTotp => type == AuthenticatorExtendedV1Type.totp;
 

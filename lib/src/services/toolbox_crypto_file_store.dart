@@ -23,6 +23,7 @@ final class ToolboxCryptoTransactionalFileWriter
   ToolboxCryptoTransactionalFileWriter({
     super.beforePendingOpenForTesting,
     super.beforeCommitForTesting,
+    super.beforeDisplacementForTesting,
     super.afterChunkWrittenForTesting,
   });
 

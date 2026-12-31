@@ -12,6 +12,11 @@ import 'secure_transport_registry.dart';
 import 'secure_transport_send_operation.dart';
 
 abstract final class SecureBleLimits {
+  static const maxFrameBytes = 512;
+  static const maxPayload =
+      maxFrameBytes -
+      SecureTransportFrameLimits.headerBytes -
+      SecureTransportFrameLimits.trailerBytes;
   static const Duration discoveryWindow = Duration(seconds: 120);
   static const Duration connectTimeout = Duration(seconds: 30);
   static const Duration idleTimeout = Duration(seconds: 15);
@@ -61,6 +66,13 @@ final class SecureBleFragmentSession {
         capsuleLength: first.capsuleLength,
         fragmentCount: first.fragmentCount,
       ) {
+    if (first.encode().length > SecureBleLimits.maxFrameBytes ||
+        first.capsuleLength >
+            first.fragmentCount * SecureBleLimits.maxPayload) {
+      throw SecureTransportFrameException(
+        SecureTransportFrameErrorCode.invalidLength,
+      );
+    }
     _reassembler!.push(first);
     if (_reassembler.isComplete) _state = SecureBleSessionState.complete;
   }
@@ -78,8 +90,11 @@ final class SecureBleFragmentSession {
 
   List<Uint8List> encodeCapsule(
     Uint8List capsule, {
-    int maximumPayload = SecureTransportFrameLimits.maxFragmentPayload,
+    int maximumPayload = SecureBleLimits.maxPayload,
   }) {
+    if (maximumPayload > SecureBleLimits.maxPayload) {
+      throw ArgumentError.value(maximumPayload);
+    }
     if (_state != SecureBleSessionState.sending ||
         capsule.length != _capsuleLength) {
       throw StateError('BLE sender is not ready for this capsule.');
@@ -100,6 +115,11 @@ final class SecureBleFragmentSession {
   }
 
   SecureFragmentDisposition acceptEncodedFrame(Uint8List encoded) {
+    if (encoded.length > SecureBleLimits.maxFrameBytes) {
+      throw SecureTransportFrameException(
+        SecureTransportFrameErrorCode.invalidLength,
+      );
+    }
     final reassembler = _reassembler;
     if ((_state != SecureBleSessionState.receiving &&
             _state != SecureBleSessionState.complete) ||
@@ -188,7 +208,7 @@ final class SecureBleReceiveCoordinator {
     }
     SecureBleFragmentSession? session;
     for (final encoded in frames) {
-      if (encoded.isEmpty || encoded.length > 480 + 34) {
+      if (encoded.isEmpty || encoded.length > SecureBleLimits.maxFrameBytes) {
         throw SecureTransportFrameException(
           SecureTransportFrameErrorCode.invalidLength,
         );
@@ -252,11 +272,11 @@ final class SecureBleTransportAdapter
   SecureBleTransportAdapter({
     required SecureBlePlatformAdapter backend,
     this.admissionState = SecureCapabilityState.unverified,
-    this.maximumPayload = 480,
+    this.maximumPayload = SecureBleLimits.maxPayload,
     int Function()? streamIdGenerator,
   }) : _backend = backend,
        _streamIdGenerator = streamIdGenerator ?? _secureStreamId {
-    if (maximumPayload <= 0 || maximumPayload > 480) {
+    if (maximumPayload <= 0 || maximumPayload > SecureBleLimits.maxPayload) {
       throw ArgumentError.value(maximumPayload, 'maximumPayload');
     }
   }

@@ -17,7 +17,11 @@ function Get-CvtTestBuildProvenance {
     }
   )
   $canonical = ($inputs | ForEach-Object { $_.sha256 + '  ' + $_.path }) -join "`n"
-  $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($canonical))).ToLowerInvariant()
+  $hasher = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = $hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))
+    $digest = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+  } finally { $hasher.Dispose() }
   return [ordered]@{
     schemaVersion = 1
     buildId = "$Instance-$($digest.Substring(0, 12))"
@@ -49,7 +53,8 @@ function Write-CvtTestBuildProvenance {
 }
 
 function Assert-CvtAndroidTestPackage {
-  param([object[]]$Artifacts)
+  param([object[]]$Artifacts, [string[]]$TargetAbis = @('armeabi-v7a', 'arm64-v8a', 'x86_64'))
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
   $aapt = Get-CvtAndroidSdkTool -ToolName 'aapt2'
   foreach ($artifact in $Artifacts) {
     $metadata = & $aapt dump badging $artifact.Path
@@ -58,7 +63,7 @@ function Assert-CvtAndroidTestPackage {
     }
     $archive = [IO.Compression.ZipFile]::OpenRead($artifact.Path)
     try {
-      $expected = @(if ($artifact.Abi -eq 'universal') { 'armeabi-v7a'; 'arm64-v8a'; 'x86_64' } else { $artifact.Abi })
+      $expected = @(if ($artifact.Abi -eq 'universal') { $TargetAbis } else { $artifact.Abi })
       $actual = @($archive.Entries | Where-Object { $_.FullName -match '^lib/[^/]+/libcipher_vault_crypto_core\.so$' })
       if ($actual.Count -ne $expected.Count) { throw 'Unexpected native communication ABI count.' }
       foreach ($abi in $expected) {

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as path;
 
+import '../../../core/io/selected_file_commit.dart';
 import 'file_crypto_export_contracts.dart';
 import 'file_crypto_page_dependencies.dart';
 
@@ -13,6 +14,7 @@ Future<FileCryptoExportCopyResult> copyFileCryptoOutputBounded({
   required ToolboxSecurityWorkCancellationToken cancellationToken,
   required bool normalizePrivateTimestamps,
   FileCryptoExportHooksForTesting? hooks,
+  SelectedFileCommit? selection,
 }) {
   return _FileCryptoExportTransaction(
     sourcePath: sourcePath,
@@ -21,6 +23,7 @@ Future<FileCryptoExportCopyResult> copyFileCryptoOutputBounded({
     cancellationToken: cancellationToken,
     normalizePrivateTimestamps: normalizePrivateTimestamps,
     hooks: hooks,
+    selection: selection,
   ).run();
 }
 
@@ -32,6 +35,7 @@ final class _FileCryptoExportTransaction {
     required this.cancellationToken,
     required this.normalizePrivateTimestamps,
     required this.hooks,
+    required this.selection,
   }) : source = File(sourcePath).absolute,
        target = File(targetPath).absolute;
 
@@ -47,14 +51,23 @@ final class _FileCryptoExportTransaction {
   late File pending;
   RandomAccessFile? input;
   RandomAccessFile? output;
-  File? replacedBackup;
+  SelectedFileCommit? selection;
+  bool ownsPending = false;
   final _FileCryptoExportDigestSink sourceDigestSink =
       _FileCryptoExportDigestSink();
   late ByteConversionSink sourceDigestInput;
   bool sourceDigestClosed = false;
-  bool committed = false;
 
   Future<FileCryptoExportCopyResult> run() async {
+    if (selection != null &&
+        !path.equals(selection!.target.path, target.path)) {
+      throw const ToolboxCryptoException('Selected output path is invalid.');
+    }
+    selection ??= await SelectedFileCommit.capture(
+      target,
+      allowReplacement: !Platform.isAndroid && !Platform.isIOS,
+      checkpoint: _checkCancelled,
+    );
     await _preparePaths();
     sourceDigestInput = sha256.startChunkedConversion(sourceDigestSink);
     try {
@@ -62,7 +75,6 @@ final class _FileCryptoExportTransaction {
       await _copySource();
       await _verifySourceIdentity();
       await _sealAndVerifyPending();
-      await _prepareReplacementTarget();
       return await _commit();
     } finally {
       await _cleanup();
@@ -112,6 +124,7 @@ final class _FileCryptoExportTransaction {
   Future<void> _openStreams() async {
     _checkCancelled();
     await pending.create(exclusive: true);
+    ownsPending = true;
     if (await FileSystemEntity.type(pending.path, followLinks: false) !=
         FileSystemEntityType.file) {
       throw const ToolboxCryptoException('Output file cannot be created.');
@@ -211,52 +224,22 @@ final class _FileCryptoExportTransaction {
     }
   }
 
-  Future<void> _prepareReplacementTarget() async {
-    if (await FileSystemEntity.type(target.path, followLinks: false) ==
-        FileSystemEntityType.notFound) {
-      return;
-    }
-    if (Platform.isAndroid ||
-        Platform.isIOS ||
-        await FileSystemEntity.type(target.path, followLinks: false) !=
-            FileSystemEntityType.file) {
-      throw const ToolboxCryptoException('Output file already exists.');
-    }
-    replacedBackup = File(
-      path.join(target.parent.path, '.cvt.replaced.$token'),
-    );
-    if (await FileSystemEntity.type(replacedBackup!.path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      throw const ToolboxCryptoException('Output file cannot be created.');
-    }
-    _checkCancelled();
-    await target.rename(replacedBackup!.path);
-  }
-
   Future<FileCryptoExportCopyResult> _commit() async {
-    await hooks?.beforeCommit?.call();
-    // No cancellation check is allowed after rename reports success.
-    _checkCancelled();
-    if (await FileSystemEntity.type(target.path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
+    try {
+      await selection!.publish(
+        pending,
+        File(path.join(target.parent.path, '.cvt.replaced.$token')),
+        checkpoint: _checkCancelled,
+        beforeCommit: hooks?.beforeCommit,
+      );
+      ownsPending = false;
+    } on PathExistsException {
       throw const ToolboxCryptoException('Output file already exists.');
     }
-    _checkCancelled();
-    await pending.rename(target.path);
-    committed = true;
     try {
       await hooks?.afterCommit?.call();
     } on Object {
       // Instrumentation cannot reclassify a completed filesystem commit.
-    }
-    final backup = replacedBackup;
-    if (backup != null) {
-      try {
-        await backup.delete();
-        replacedBackup = null;
-      } on Object {
-        // Preserve successful export status even if backup cleanup fails.
-      }
     }
     return FileCryptoExportCopyResult(targetPath: target.path, committed: true);
   }
@@ -279,20 +262,7 @@ final class _FileCryptoExportTransaction {
     } on Object {
       // Preserve the primary failure.
     }
-    final backup = replacedBackup;
-    if (!committed && backup != null) {
-      try {
-        if (await FileSystemEntity.type(backup.path, followLinks: false) ==
-                FileSystemEntityType.file &&
-            await FileSystemEntity.type(target.path, followLinks: false) ==
-                FileSystemEntityType.notFound) {
-          await backup.rename(target.path);
-          replacedBackup = null;
-        }
-      } on Object {
-        // Keep the named recovery copy when restoration fails.
-      }
-    }
+    if (!ownsPending) return;
     try {
       await deleteFileCryptoOutputBestEffort(pending);
     } on Object {

@@ -71,6 +71,37 @@ void main() {
 
     _registerPendingSymlinkExchangeCannotTruncateANonEmptyVictim();
 
+    for (final late in [false, true]) {
+      test(
+        'create-only export rejects a new occupant before commit: $late',
+        () async {
+          final fixture = await _ExportFixture.create('new-occupant');
+          addTearDown(fixture.dispose);
+          void occupy() {
+            if (!fixture.target.existsSync()) {
+              fixture.target.writeAsBytesSync([5, 6, 7]);
+            }
+          }
+
+          await expectLater(
+            scheduleFileCryptoExportCopyForTesting(
+              controller: _controller(cpuSlots: 1),
+              sourcePath: fixture.source.path,
+              targetPath: fixture.target.path,
+              expectedSha256: fixture.digest,
+              cancellationToken: ToolboxSecurityWorkCancellationToken(),
+              hooks: FileCryptoExportHooksForTesting(
+                afterChunkWritten: late ? null : occupy,
+                beforeCommit: late ? occupy : null,
+              ),
+            ),
+            throwsA(isA<ToolboxCryptoException>()),
+          );
+          expect(await fixture.target.readAsBytes(), [5, 6, 7]);
+        },
+      );
+    }
+
     _registerCancellationBeforeCommitRestoresTheOldTargetBeforeRelease();
 
     _registerCancellationAfterRealCommitPreservesCommitThroughDisposer();

@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import '../access/veracrypt_container_access.dart';
+import '../fat32/veracrypt_directory_index.dart';
 import '../fat32/veracrypt_fat32_entries.dart';
 import '../fat32/veracrypt_fat32_types.dart';
 import '../fat32/veracrypt_fat32_volume.dart';
@@ -50,7 +51,8 @@ final class ToolboxVeraCryptManagementTransaction {
     required int parentDirectoryCluster,
     required String name,
     required ToolboxVeraCryptImportSource source,
-  }) {
+  }) async {
+    await _checkIndexBudget(parentDirectoryCluster);
     return _runJournaled(
       kind: ToolboxVeraCryptMutationKind.create,
       parentDirectoryCluster: parentDirectoryCluster,
@@ -97,6 +99,7 @@ final class ToolboxVeraCryptManagementTransaction {
     required int parentDirectoryCluster,
     required String name,
   }) async {
+    await _checkIndexBudget(parentDirectoryCluster, directory: true);
     // Reject invalid names and both long/short-name conflicts under this
     // write lease. FAT rechecks the plan inside its serialized mutation.
     final directory = await listDirectory(parentDirectoryCluster);
@@ -159,6 +162,19 @@ final class ToolboxVeraCryptManagementTransaction {
     );
   }
 
+  // Rebuild under the write lease so earlier mutations in a batch count too.
+  Future<void> _checkIndexBudget(
+    int parent, {
+    bool directory = false,
+    ToolboxVeraCryptFat32Entry? moving,
+  }) async {
+    final index = await ToolboxVeraCryptDirectoryIndex.build(
+      volume: volume,
+      cancellationToken: cancellationToken,
+    );
+    index.checkPlacement(parent, directory: directory, moving: moving);
+  }
+
   Future<void> _preflightRelocation(
     ToolboxVeraCryptFat32Entry entry,
     int target,
@@ -167,6 +183,7 @@ final class ToolboxVeraCryptManagementTransaction {
     final source = volume.veracryptRequireMutableLocation(entry);
     await volume.veracryptVerifyEntryUnchanged(entry, cancellationToken);
     final sameDirectory = source.directoryCluster == target;
+    if (!sameDirectory) await _checkIndexBudget(target, moving: entry);
     if (entry.isDirectory && !sameDirectory) {
       await volume.veracryptRejectMoveIntoOwnTree(
         entry.firstCluster,

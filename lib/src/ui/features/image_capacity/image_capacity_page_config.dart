@@ -133,7 +133,14 @@ mixin ImageCapacityPageConfigPresentation<
             labelKey: 'cipher_vault.ui.canvas_expand.0d27fe89de89',
           ),
         ],
-        onChanged: (value) => setState(() => imageCapacityMode = value),
+        onChanged: (value) => setState(() {
+          imageCapacityMode = value;
+          if (value == ToolboxImageUpscaleMode.canvas &&
+              imageCapacityCanvasMode ==
+                  ToolboxImageUpscaleCanvasMode.transparent) {
+            imageCapacityFormat = ToolboxImageUpscaleFormat.png;
+          }
+        }),
       ),
     );
   }
@@ -183,15 +190,18 @@ mixin ImageCapacityPageConfigPresentation<
           'cipher_vault.ui.export_format.798da28c2095',
         ),
         value: imageCapacityFormat,
-        options: const <CryptoToolOption<ToolboxImageUpscaleFormat>>[
-          CryptoToolOption<ToolboxImageUpscaleFormat>(
+        options: <CryptoToolOption<ToolboxImageUpscaleFormat>>[
+          const CryptoToolOption<ToolboxImageUpscaleFormat>(
             value: ToolboxImageUpscaleFormat.png,
             labelKey: 'cipher_vault.ui.png_lossless.de21e3ccbc6d',
           ),
-          CryptoToolOption<ToolboxImageUpscaleFormat>(
-            value: ToolboxImageUpscaleFormat.jpg,
-            labelKey: 'cipher_vault.ui.jpeg_smaller.590d2284a5b8',
-          ),
+          if (imageCapacityMode != ToolboxImageUpscaleMode.canvas ||
+              imageCapacityCanvasMode !=
+                  ToolboxImageUpscaleCanvasMode.transparent)
+            const CryptoToolOption<ToolboxImageUpscaleFormat>(
+              value: ToolboxImageUpscaleFormat.jpg,
+              labelKey: 'cipher_vault.ui.jpeg_smaller.590d2284a5b8',
+            ),
         ],
         onChanged: (value) => setState(() => imageCapacityFormat = value),
       ),
@@ -340,7 +350,12 @@ mixin ImageCapacityPageConfigPresentation<
               labelKey: 'cipher_vault.ui.transparent.fd7f50f5a927',
             ),
           ],
-          onChanged: (value) => setState(() => imageCapacityCanvasMode = value),
+          onChanged: (value) => setState(() {
+            imageCapacityCanvasMode = value;
+            if (value == ToolboxImageUpscaleCanvasMode.transparent) {
+              imageCapacityFormat = ToolboxImageUpscaleFormat.png;
+            }
+          }),
         ),
       ),
       if (imageCapacityCanvasMode ==

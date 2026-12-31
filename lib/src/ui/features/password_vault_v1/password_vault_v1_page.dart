@@ -598,8 +598,11 @@ mixin PasswordVaultV1PageSessionOperations<TWidget extends StatefulWidget>
     });
   }
 
+  int _vaultListRequest = 0;
+
   @override
   Future<void> passwordVaultV1LoadVaults() async {
+    final request = ++_vaultListRequest;
     try {
       final inventory = await passwordVaultV1Store.inspectCatalogStorage();
       final entries = inventory.items
@@ -612,7 +615,7 @@ mixin PasswordVaultV1PageSessionOperations<TWidget extends StatefulWidget>
       final biometricBindings = await passwordVaultV1InspectBiometricBindings(
         entries,
       );
-      if (!mounted) {
+      if (!mounted || request != _vaultListRequest) {
         return;
       }
       passwordVaultV1UpdateState(() {
@@ -622,9 +625,8 @@ mixin PasswordVaultV1PageSessionOperations<TWidget extends StatefulWidget>
         passwordVaultV1Loading = false;
       });
     } on Object catch (error) {
-      if (mounted) {
-        passwordVaultV1UpdateState(() => passwordVaultV1Loading = false);
-      }
+      if (!mounted || request != _vaultListRequest) return;
+      passwordVaultV1UpdateState(() => passwordVaultV1Loading = false);
       passwordVaultV1ShowError(error);
     }
   }
@@ -886,25 +888,28 @@ mixin PasswordVaultV1PageSessionOperations<TWidget extends StatefulWidget>
         credential?.dispose();
         return;
       }
-      final current = await passwordVaultV1Store.read(entry);
-      if (!current.version.matches(loaded.version) ||
-          !passwordVaultV1OperationEpoch.accepts(operationEpoch)) {
-        if (passwordVaultV1OperationEpoch.accepts(operationEpoch)) {
-          passwordVaultV1ShowMessage(
-            'toolbox.crypto.password_vault.error_file_conflict',
-            kind: PasswordVaultV1StatusKind.failure,
-          );
+      try {
+        final current = await passwordVaultV1Store.read(entry);
+        if (!current.version.matches(loaded.version) ||
+            !passwordVaultV1OperationEpoch.accepts(operationEpoch)) {
+          if (passwordVaultV1OperationEpoch.accepts(operationEpoch)) {
+            passwordVaultV1ShowMessage(
+              'toolbox.crypto.password_vault.error_file_conflict',
+              kind: PasswordVaultV1StatusKind.failure,
+            );
+          }
+          return;
         }
+        await passwordVaultV1UnlockLoaded(
+          entry,
+          current,
+          kdf,
+          credential,
+          operationEpoch,
+        );
+      } finally {
         credential.dispose();
-        return;
       }
-      await passwordVaultV1UnlockLoaded(
-        entry,
-        current,
-        kdf,
-        credential,
-        operationEpoch,
-      );
     } on Object catch (error) {
       passwordVaultV1ShowError(error);
     } finally {
@@ -974,7 +979,6 @@ mixin PasswordVaultV1PageSessionOperations<TWidget extends StatefulWidget>
         passwordVaultV1ShowError(error);
       }
     } finally {
-      credential.dispose();
       opened?.session.dispose();
       passwordVaultV1EndBusy();
     }

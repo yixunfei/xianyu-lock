@@ -89,6 +89,7 @@
     "test/asymmetric_key_access_management_test.dart",
     "test/asymmetric_standard_key_test.dart",
     "test/authenticator_v1_repository_test.dart",
+    "test/features/steganography/iso_bmff_file_dense_engine_test.dart",
     "test/features/steganography/steganography_current_carrier_operation_adapters_test.dart",
     "test/features/steganography/steganography_wav_float_integration_test.dart",
     "test/features/steganography/steganography_wav_g711_integration_test.dart",
@@ -133,6 +134,7 @@
     "test/toolbox_veracrypt_service_test.dart",
     "test/toolbox_veracrypt_streaming_creation_test.dart",
     "test/toolbox_veracrypt_unlock_interaction_test.dart",
+    "test/veracrypt_audit_hidden_protection_test.dart",
     "test/veracrypt_management_application_test.dart",
     "test/veracrypt_external_editor_interaction_test.dart",
     "test/veracrypt_management_picker_test.dart",
@@ -140,6 +142,7 @@
     "test/veracrypt_management_source_test.dart",
     "test/veracrypt_management_widgets_test.dart",
     "test/veracrypt_mutation_journal_store_test.dart",
+    "test/veracrypt_session_close_race_test.dart",
     "test/veracrypt_workspace_write_capability_widget_test.dart",
     "test/widget_test.dart"
   ],

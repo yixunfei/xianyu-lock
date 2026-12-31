@@ -123,6 +123,28 @@ final class PasswordVaultV1Store {
        _applicationSupportDirectory =
            applicationSupportDirectory ?? getApplicationSupportDirectory;
 
+  // Covers the interval between catalog registration and file publication,
+  // including imports and cleanup after a failed creation, across store instances.
+  static final _inventoryTails = <String, Future<void>>{};
+
+  @internal
+  Future<T> withInventoryLock<T>(Future<T> Function() action) async {
+    final directory = await vaultDirectoryForExtensions();
+    final key = path.normalize(directory.absolute.path);
+    final previous = _inventoryTails[key] ?? Future<void>.value();
+    final operation = previous.then((_) => action());
+    final tail = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _inventoryTails[key] = tail;
+    try {
+      return await operation;
+    } finally {
+      if (identical(_inventoryTails[key], tail)) _inventoryTails.remove(key);
+    }
+  }
+
   final ToolboxPasswordVaultFileStore _fileStore;
   final ToolboxPasswordVaultCatalogStore _catalogStore;
   final Future<Directory> Function() _applicationSupportDirectory;
@@ -218,7 +240,7 @@ final class PasswordVaultV1Store {
     required String displayName,
     required String passwordHint,
     required Uint8List encryptedContainer,
-  }) async {
+  }) => withInventoryLock(() async {
     _validateContainer(encryptedContainer);
     final containerVaultId =
         PasswordVaultV1ContainerHeader.inspectUnauthenticatedVaultId(
@@ -255,7 +277,7 @@ final class PasswordVaultV1Store {
     } catch (_) {
       if (catalogCreated) {
         try {
-          await _reconcileCatalogAfterIncompleteCreate();
+          await _reconcileCatalogAfterIncompleteCreate(vaultId);
         } on Object {
           // An incomplete storage observation cannot prove that metadata is
           // stale. Preserve it for the next bounded reconciliation.
@@ -263,7 +285,7 @@ final class PasswordVaultV1Store {
       }
       rethrow;
     }
-  }
+  });
 
   Future<PasswordVaultV1LoadedContainer> read(
     PasswordVaultV1LocalEntry entry,
@@ -379,7 +401,7 @@ final class PasswordVaultV1Store {
     );
   }
 
-  Future<void> _reconcileCatalogAfterIncompleteCreate() async {
+  Future<void> _reconcileCatalogAfterIncompleteCreate(String vaultId) async {
     final catalog = await _catalogStore.readEntries();
     final directory = await vaultDirectoryForExtensions();
     final presence = await _fileStore.inspectRecoveryDirectoryPresence(
@@ -400,6 +422,7 @@ final class PasswordVaultV1Store {
       }
     }
     await _catalogStore.reconcileVaultIds(
+      inspectedVaultIds: {vaultId},
       observedVaultIds: observedVaultIds,
       observationComplete: presence.observationComplete,
     );

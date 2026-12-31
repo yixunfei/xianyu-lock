@@ -85,6 +85,8 @@ mixin HmacPageSession<TConfig extends HmacPageConfig>
       hmacTextUtf8Bytes = exactBytes;
       hmacTextUtf8ExceedsLimit = exceedsLimit;
       hmacTextUtf8SizeExact = sizeExact;
+      hmacStatusMessage = null;
+      hmacError = null;
       hmacResult = null;
     });
   }

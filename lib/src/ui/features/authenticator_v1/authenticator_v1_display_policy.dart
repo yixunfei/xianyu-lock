@@ -1,4 +1,20 @@
 import '../../../features/authenticator/infrastructure/authenticator_v1_repository.dart';
+import '../../../services/toolbox_secure_secret.dart';
+
+String? authenticatorActionError(
+  ToolboxSecureSecretActionStatus status, {
+  required bool hotp,
+}) {
+  if (status == ToolboxSecureSecretActionStatus.clipboardUnconfirmed) {
+    return hotp
+        ? 'toolbox.crypto.otp.hotp_clipboard_unconfirmed'
+        : 'toolbox.crypto.clipboard.cleanup_unconfirmed';
+  }
+  if (hotp) return 'toolbox.crypto.otp.auth_hotp_code_release_failed';
+  return status == ToolboxSecureSecretActionStatus.cancelled
+      ? null
+      : 'toolbox.crypto.otp.auth_error_unknown';
+}
 
 // At least two whole seconds must remain after authorization. A two-second
 // period would only work at the exact instant the counter changes.

@@ -122,7 +122,7 @@ mixin _VeraCryptPagePresentationShell<TConfig extends VeraCryptPageConfig>
                           'toolbox.crypto.veracrypt.unlock_working',
                         )
                       : null) ??
-                  veraCryptCreateStatus ??
+                  (veraCryptCreateBusy ? veraCryptCreateStatus : null) ??
                   veraCryptManagementStatus ??
                   (veraCryptQuickLockBusy
                       ? cryptoToolText(
@@ -132,7 +132,8 @@ mixin _VeraCryptPagePresentationShell<TConfig extends VeraCryptPageConfig>
                       : null) ??
                   cryptoToolText(context, 'toolbox.crypto.common.working'),
               accent: veraCryptAccent,
-              onCancel: veraCryptCreateBusy
+              onCancel:
+                  veraCryptCreateBusy && veraCryptCancelProviderExport == null
                   ? veraCryptCancelCreateWork
                   : veraCryptManagementBusy
                   ? veraCryptCancelActiveFatIoOperation
@@ -564,7 +565,8 @@ mixin _VeraCryptPagePresentationPanels<TConfig extends VeraCryptPageConfig>
             style: theme.textTheme.bodySmall?.copyWith(height: 1.35),
           ),
         ],
-        if (veraCryptCreateProgress case final progress?) ...<Widget>[
+        if (veraCryptCreateProgress case final progress?
+            when veraCryptCreateBusy) ...<Widget>[
           const SizedBox(height: 10),
           LinearProgressIndicator(value: progress.fraction),
           const SizedBox(height: 6),

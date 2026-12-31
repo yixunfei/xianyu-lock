@@ -377,19 +377,40 @@
       -Text $androidSecureFileHandleLifecycleToken `
       -Message "Android secure file-handle lifecycle hook is missing: $androidSecureFileHandleLifecycleToken"
   }
-  Require-Text `
-    -Path 'android/app/src/main/AndroidManifest.xml' `
-    -Text 'android.permission.CAMERA' `
-    -Message 'Android authenticator QR scanning must declare camera access explicitly.'
-  Require-Text `
-    -Path 'android/app/src/main/AndroidManifest.xml' `
-    -Text 'android.hardware.camera" android:required="false"' `
-    -Message 'Authenticator QR support must not make a camera mandatory for installation.'
+  # Both native authenticator QR endpoints currently report unsupported.
+  # A transitive Flutter plugin can still register Android startup providers.
+  foreach ($dependencyFile in @('pubspec.yaml', 'pubspec.lock')) {
+    Forbid-Text -Path $dependencyFile -Text 'mobile_scanner:' `
+      -Message 'The scanner-free app must not include the mobile_scanner plugin.'
+  }
+  foreach ($cameraEntry in @('android.permission.CAMERA', 'android.hardware.camera')) {
+    Forbid-TextUnderPath -Path 'android/app/src' -Filter 'AndroidManifest.xml' `
+      -Text $cameraEntry -Message 'Camera access is unused in this app.'
+  }
+  Forbid-Text -Path 'ios/Runner/Info.plist' -Text 'NSCameraUsageDescription' `
+    -Message 'The unsupported iOS scanner must not request camera access.'
+  foreach ($privacyGuard in @(
+      'variant.runtimeConfiguration.resolutionStrategy.eachDependency',
+      'com.google.mlkit', 'com.google.android.datatransport',
+      'play-services-measurement', 'firebase-analytics',
+      'SingleArtifact.MERGED_MANIFEST', 'android.permission.CAMERA',
+      'dependsOn(verifyPrivacy)', 'testInstrumentationRunnerArguments["disableAnalytics"] = "true"'
+    )) {
+    Require-Text -Path 'android/app/build.gradle.kts' -Text $privacyGuard `
+      -Message "Android dependency or privacy check is missing: $privacyGuard"
+  }
+  Require-Text -Path 'scripts/test_secure_communication_android_runtime.ps1' `
+    -Text "'-e', 'disableAnalytics', 'true'" `
+    -Message 'Direct Android instrumentation runs must also disable test analytics.'
   Require-Text `
     -Path 'android/gradle/wrapper/gradle-wrapper.properties' `
-    -Text 'distributionSha256Sum=' `
-    -Message 'Gradle wrapper distribution checksum must be pinned.'
-  # https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256
+    -Text 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.9.4-bin.zip' `
+    -Message 'Use the reviewed Gradle distribution from the official repository.'
+  Require-Text `
+    -Path 'android/gradle/wrapper/gradle-wrapper.properties' `
+    -Text 'distributionSha256Sum=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b' `
+    -Message 'Gradle wrapper distribution checksum must match the reviewed release.'
+  # https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256
   Assert-FileSha256 `
     -Path 'android/gradle/wrapper/gradle-wrapper.jar' `
     -ExpectedSha256 '621008AFC4F5D59357FCF06FFA644DD5AADE5E091BDC363742710445F73CDAF8' `

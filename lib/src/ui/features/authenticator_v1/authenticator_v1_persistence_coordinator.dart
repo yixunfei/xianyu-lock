@@ -8,14 +8,25 @@ import '../../../services/crypto_native/crypto_native.dart';
 import '../../../services/toolbox_authenticator_repository_file_store.dart';
 import 'authenticator_v1_rollback_coordinator.dart';
 
+final class AuthenticatorCommittedNeedsReview implements Exception {
+  const AuthenticatorCommittedNeedsReview();
+}
+
 final class AuthenticatorV1Location {
   const AuthenticatorV1Location({
     required this.file,
     required this.repositoryExists,
+    this.recoveryCount = 0,
+    this.unfinished = 0,
+    this.canCleanHistory = false,
   });
 
   final File file;
   final bool repositoryExists;
+  final int recoveryCount;
+  final int unfinished;
+  final bool canCleanHistory;
+  bool get needsRecovery => !repositoryExists && recoveryCount > 0;
 }
 
 final class AuthenticatorV1Workspace {
@@ -35,6 +46,10 @@ final class AuthenticatorV1Workspace {
   List<AuthenticatorV1Account> accounts;
 
   bool get isClosed => session.isClosed;
+  bool get canWrite =>
+      !isClosed &&
+      (trust == AuthenticatorV1RollbackTrust.trusted ||
+          trust == AuthenticatorV1RollbackTrust.degraded);
 
   void refreshAccounts() {
     accounts = session.accounts();
@@ -54,13 +69,24 @@ final class AuthenticatorV1PersistenceCoordinator {
 
   final AuthenticatorV1Store _store;
   final AuthenticatorV1RollbackCoordinator _rollback;
+  AuthenticatorV1Store get recoveryStore => _store;
 
   Future<AuthenticatorV1Location> locate() async {
     final file = await _store.resolveFile();
-    return AuthenticatorV1Location(
-      file: file,
-      repositoryExists: await _store.exists(file),
-    );
+    try {
+      final inventory = await _store.inventory(file);
+      return AuthenticatorV1Location(
+        file: file,
+        repositoryExists: inventory.exists,
+        recoveryCount: inventory.count,
+        unfinished: inventory.unfinished,
+        canCleanHistory: inventory.canClean,
+      );
+    } on Object {
+      if (!await _store.exists(file)) rethrow;
+      // A damaged inventory must not prevent opening the primary repository.
+      return AuthenticatorV1Location(file: file, repositoryExists: true);
+    }
   }
 
   Future<AuthenticatorV1LoadedRepository> load(File file) => _store.read(file);
@@ -79,25 +105,29 @@ final class AuthenticatorV1PersistenceCoordinator {
         file: file,
         encryptedContainer: encrypted,
       );
-      final rollback = await _rollback.synchronizeCommitted(
-        session: opened.session,
-        version: written.version,
-      );
-      if (rollback.trust == AuthenticatorV1RollbackTrust.readOnly ||
-          rollback.trust == AuthenticatorV1RollbackTrust.denied) {
-        throw StateError(
-          'Authenticator rollback anchor rejected the new repository.',
+      try {
+        final rollback = await _rollback.synchronizeCommitted(
+          session: opened.session,
+          version: written.version,
         );
+        if (rollback.trust == AuthenticatorV1RollbackTrust.readOnly ||
+            rollback.trust == AuthenticatorV1RollbackTrust.denied) {
+          throw StateError(
+            'Authenticator rollback anchor rejected the new repository.',
+          );
+        }
+        final workspace = AuthenticatorV1Workspace(
+          file: file,
+          version: written.version,
+          session: opened.session,
+          workspaceProtection: opened.workspaceProtection,
+          trust: rollback.trust,
+        );
+        opened = null;
+        return workspace;
+      } on Object {
+        throw const AuthenticatorCommittedNeedsReview();
       }
-      final workspace = AuthenticatorV1Workspace(
-        file: file,
-        version: written.version,
-        session: opened.session,
-        workspaceProtection: opened.workspaceProtection,
-        trust: rollback.trust,
-      );
-      opened = null;
-      return workspace;
     } finally {
       opened?.session.dispose();
     }
@@ -242,25 +272,28 @@ final class AuthenticatorV1PersistenceCoordinator {
       encryptedContainer: encrypted,
       expectedSource: workspace.version,
     );
-    workspace.version = written.version;
-    workspace.refreshAccounts();
-    final rollback = await _rollback.synchronizeCommitted(
-      session: workspace.session,
-      version: workspace.version,
-    );
-    workspace.trust = rollback.trust;
-    if (rollback.trust == AuthenticatorV1RollbackTrust.readOnly ||
-        rollback.trust == AuthenticatorV1RollbackTrust.denied) {
-      throw StateError(
-        'Authenticator rollback anchor rejected the committed lineage.',
+    try {
+      workspace.version = written.version;
+      workspace.refreshAccounts();
+      final rollback = await _rollback.synchronizeCommitted(
+        session: workspace.session,
+        version: workspace.version,
       );
+      workspace.trust = rollback.trust;
+      if (rollback.trust == AuthenticatorV1RollbackTrust.readOnly ||
+          rollback.trust == AuthenticatorV1RollbackTrust.denied) {
+        throw StateError(
+          'Authenticator rollback anchor rejected the committed lineage.',
+        );
+      }
+    } on Object {
+      workspace.close();
+      throw const AuthenticatorCommittedNeedsReview();
     }
   }
 
   void _requireWritable(AuthenticatorV1Workspace workspace) {
-    if (workspace.isClosed ||
-        workspace.trust == AuthenticatorV1RollbackTrust.readOnly ||
-        workspace.trust == AuthenticatorV1RollbackTrust.denied) {
+    if (!workspace.canWrite) {
       throw StateError('Authenticator workspace is not writable.');
     }
   }

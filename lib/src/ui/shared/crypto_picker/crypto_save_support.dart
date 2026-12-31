@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/encoding/published_file_name.dart';
+import '../../../core/io/selected_file_commit.dart';
 import '../../../core/security/sensitive_bytes.dart';
 import '../../../services/toolbox_crypto_file_store.dart';
 import '../../../services/toolbox_crypto_service.dart';
@@ -361,7 +362,10 @@ Future<ToolboxPickerSaveResult> saveCryptoBytesPurposeBound({
   }
   ToolboxCryptoService.validateKeyFileNameResource(fileName);
   ToolboxCryptoService.validateKeyFileNameResource(fallbackFileName);
-  final safeFileName = sanitizeCryptoFallbackFileName(fileName);
+  final safeFileName = sanitizeCryptoFallbackFileName(
+    fileName,
+    maxBytes: ToolboxCryptoTransactionalFileWriter.maximumTargetLeafUtf8Bytes,
+  );
   final safeExtension = sanitizeCryptoExtension(extension);
   final platformWritesBytes =
       platformWritesBytesForTesting ?? cryptoPickerWritesSaveBytes;
@@ -657,7 +661,7 @@ void _ignoreLateCryptoSavePickerResult(Future<String?> pickerFuture) {
 String _cryptoDisplayedSaveName(String fullPath) {
   validateCryptoProviderPathResource(fullPath);
   final basename = _cryptoUntrustedBasename(fullPath);
-  return sanitizeCryptoFallbackFileName(basename);
+  return _stripCryptoControlCharacters(basename);
 }
 
 @visibleForTesting
@@ -821,6 +825,13 @@ Future<String?> persistCryptoFileAfterTypedSaveSelection({
   if (fallbackRequired && pickedPath != null) {
     throw ArgumentError.value(pickedPath, 'pickedPath');
   }
+  final selection =
+      !fallbackRequired && pickedPath != null && pickedPath.trim().isNotEmpty
+      ? await SelectedFileCommit.capture(
+          File(pickedPath).absolute,
+          checkpoint: cancellationCheckpoint,
+        )
+      : null;
   final source = File(sourcePath).absolute;
   if (await FileSystemEntity.type(source.path, followLinks: false) !=
       FileSystemEntityType.file) {
@@ -850,6 +861,9 @@ Future<String?> persistCryptoFileAfterTypedSaveSelection({
     throw const ToolboxCryptoException('Source and output paths must differ.');
   }
   await _copyCryptoFileTransactionally(
+    selection:
+        selection ??
+        await SelectedFileCommit.capture(target, allowReplacement: false),
     source: source,
     sourceLength: sourceLength,
     target: target,
@@ -899,6 +913,7 @@ Future<String> uniqueCryptoFallbackPath({
 }
 
 Future<void> _copyCryptoFileTransactionally({
+  required SelectedFileCommit selection,
   required File source,
   required int sourceLength,
   required File target,
@@ -920,7 +935,6 @@ Future<void> _copyCryptoFileTransactionally({
   final pending = File(
     path.join(target.parent.path, '.cvt.pending.${_cryptoRandomSuffix()}'),
   );
-  File? backup;
   var ownsPending = false;
   var committed = false;
   try {
@@ -959,55 +973,25 @@ Future<void> _copyCryptoFileTransactionally({
       throw const ToolboxCryptoException('File-backed output is incomplete.');
     }
     cancellationCheckpoint?.call();
-    if (await FileSystemEntity.type(target.path, followLinks: false) !=
-        targetType) {
+    try {
+      await selection.publish(
+        pending,
+        File(
+          path.join(target.parent.path, '.cvt.backup.${_cryptoRandomSuffix()}'),
+        ),
+        checkpoint: cancellationCheckpoint,
+      );
+      committed = true;
+    } on PathExistsException {
       throw const ToolboxCryptoException(
         'Selected output changed during export.',
       );
-    }
-    if (targetType == FileSystemEntityType.file) {
-      backup = await _moveCryptoFileForRollback(target);
-    }
-    try {
-      cancellationCheckpoint?.call();
-      if (await FileSystemEntity.type(target.path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
-        throw const ToolboxCryptoException(
-          'Selected output changed during export.',
-        );
-      }
-      await pending.rename(target.path);
-      committed = true;
-    } catch (_) {
-      if (backup != null &&
-          await FileSystemEntity.type(target.path, followLinks: false) ==
-              FileSystemEntityType.notFound) {
-        await backup.rename(target.path);
-        backup = null;
-      }
-      rethrow;
     }
   } finally {
     if (!committed && ownsPending) {
       await _deleteCryptoLeafBestEffort(pending);
     }
-    // A failed rollback can leave the backup as the user's only original.
-    if (committed && backup != null) {
-      await _deleteCryptoLeafBestEffort(backup);
-    }
   }
-}
-
-Future<File> _moveCryptoFileForRollback(File target) async {
-  final rollbackPath = path.join(
-    target.parent.path,
-    '.cvt.backup.${_cryptoRandomSuffix()}',
-  );
-  if (await FileSystemEntity.type(rollbackPath, followLinks: false) !=
-      FileSystemEntityType.notFound) {
-    throw const ToolboxCryptoException('Rollback path is already in use.');
-  }
-  return target.rename(rollbackPath);
 }
 
 String _cryptoRandomSuffix() {
@@ -1105,10 +1089,7 @@ bool _isCryptoEmptyFileName(String fileName) {
 }
 
 String _avoidCryptoWindowsReservedFileName(String fileName) {
-  final extension = path.extension(fileName);
-  final baseName = extension.isEmpty
-      ? fileName
-      : fileName.substring(0, fileName.length - extension.length);
+  final baseName = fileName.split('.').first;
   final windowsBaseName = baseName
       .replaceAll(_cryptoTrailingWindowsDotsAndSpacesPattern, '')
       .toUpperCase();

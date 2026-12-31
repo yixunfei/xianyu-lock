@@ -10,6 +10,7 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
     required this.busy,
     required this.readOnly,
     required this.onRevealIdentity,
+    this.onRevealIssuer,
     required this.onReveal,
     required this.onCopy,
     required this.onEdit,
@@ -21,6 +22,7 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
   final bool busy;
   final bool readOnly;
   final VoidCallback onRevealIdentity;
+  final VoidCallback? onRevealIssuer;
   final VoidCallback onReveal;
   final VoidCallback onCopy;
   final VoidCallback onEdit;
@@ -129,6 +131,18 @@ class AuthenticatorV1AccountCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
+                if (account.hasIssuer && onRevealIssuer != null)
+                  OutlinedButton.icon(
+                    key: const ValueKey('authenticator_v1_reveal_issuer'),
+                    onPressed: busy ? null : onRevealIssuer,
+                    icon: const Icon(Icons.business_outlined),
+                    label: Text(
+                      cryptoToolText(
+                        context,
+                        'toolbox.crypto.otp.manual_issuer',
+                      ),
+                    ),
+                  ),
                 OutlinedButton.icon(
                   key: const ValueKey<String>(
                     'authenticator_v1_reveal_identity',

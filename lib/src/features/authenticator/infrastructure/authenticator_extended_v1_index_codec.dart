@@ -7,14 +7,20 @@ import '../domain/authenticator_extended_v1_policy.dart';
 const List<int> _magic = <int>[0x43, 0x56, 0x54, 0x41, 0x55, 0x54, 0x56, 0x31];
 const int _headerBytes = 12;
 
-List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8List bytes) {
+List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(
+  Uint8List bytes,
+) {
   if (bytes.length < _headerBytes || !_matchesMagic(bytes)) {
-    throw const FormatException('Extended Authenticator v1 native index is invalid.');
+    throw const FormatException(
+      'Extended Authenticator v1 native index is invalid.',
+    );
   }
   final data = ByteData.sublistView(bytes);
   final count = data.getUint32(8, Endian.little);
   if (count > authenticatorExtendedV1MaximumAccounts) {
-    throw const FormatException('Extended Authenticator v1 repository is too large.');
+    throw const FormatException(
+      'Extended Authenticator v1 repository is too large.',
+    );
   }
   final records = <AuthenticatorExtendedV1Account>[];
   var offset = _headerBytes;
@@ -94,7 +100,9 @@ List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8Lis
   );
   offset = iconKey.nextOffset;
   if (accountName.value.isEmpty) {
-    throw const FormatException('Extended Authenticator v1 account name is empty.');
+    throw const FormatException(
+      'Extended Authenticator v1 account name is empty.',
+    );
   }
   final type = switch (accountType) {
     0 => AuthenticatorExtendedV1Type.totp,
@@ -103,12 +111,7 @@ List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8Lis
       'Extended Authenticator v1 account type is invalid.',
     ),
   };
-  final algorithm = switch (algorithmId) {
-    0 => AuthenticatorExtendedV1Algorithm.sha256,
-    1 => AuthenticatorExtendedV1Algorithm.sha512,
-    2 => AuthenticatorExtendedV1Algorithm.sha1,
-    _ => throw const FormatException('Extended Authenticator v1 algorithm is invalid.'),
-  };
+  final algorithm = _decodeAlgorithm(algorithmId);
   final created = _dateTime(createdAt);
   final updated = _dateTime(updatedAt);
   final account = AuthenticatorExtendedV1Account(
@@ -121,7 +124,9 @@ List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8Lis
     updatedAt: updated,
     issuer: issuer.value.isEmpty ? null : issuer.value,
     accountName: accountName.value,
-    periodSeconds: type == AuthenticatorExtendedV1Type.totp ? movingFactor : null,
+    periodSeconds: type == AuthenticatorExtendedV1Type.totp
+        ? movingFactor
+        : null,
     counter: type == AuthenticatorExtendedV1Type.hotp ? movingFactor : null,
     group: group.value,
     iconKey: iconKey.value,
@@ -129,6 +134,15 @@ List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8Lis
   );
   return (account: account, nextOffset: offset);
 }
+
+AuthenticatorExtendedV1Algorithm _decodeAlgorithm(int id) => switch (id) {
+  0 => AuthenticatorExtendedV1Algorithm.sha256,
+  1 => AuthenticatorExtendedV1Algorithm.sha512,
+  2 => AuthenticatorExtendedV1Algorithm.sha1,
+  _ => throw const FormatException(
+    'Extended Authenticator v1 algorithm is invalid.',
+  ),
+};
 
 ({String value, int nextOffset}) _readText(
   Uint8List bytes,
@@ -149,27 +163,35 @@ List<AuthenticatorExtendedV1Account> decodeAuthenticatorExtendedV1Index(Uint8Lis
       nextOffset: offset + length,
     );
   } on FormatException {
-    throw const FormatException('Extended Authenticator v1 index text is not UTF-8.');
+    throw const FormatException(
+      'Extended Authenticator v1 index text is not UTF-8.',
+    );
   }
 }
 
 Uint8List _readBytes(Uint8List bytes, int offset, int length) {
   if (offset < 0 || length < 0 || offset + length > bytes.length) {
-    throw const FormatException('Extended Authenticator v1 native index is truncated.');
+    throw const FormatException(
+      'Extended Authenticator v1 native index is truncated.',
+    );
   }
   return Uint8List.fromList(bytes.sublist(offset, offset + length));
 }
 
 int _readUint16(ByteData data, int offset) {
   if (offset < 0 || offset + 2 > data.lengthInBytes) {
-    throw const FormatException('Extended Authenticator v1 native index is truncated.');
+    throw const FormatException(
+      'Extended Authenticator v1 native index is truncated.',
+    );
   }
   return data.getUint16(offset, Endian.little);
 }
 
 int _readUint64(ByteData data, int offset) {
   if (offset < 0 || offset + 8 > data.lengthInBytes) {
-    throw const FormatException('Extended Authenticator v1 native index is truncated.');
+    throw const FormatException(
+      'Extended Authenticator v1 native index is truncated.',
+    );
   }
   return data.getUint64(offset, Endian.little);
 }
@@ -178,7 +200,9 @@ DateTime _dateTime(int microseconds) {
   try {
     return DateTime.fromMicrosecondsSinceEpoch(microseconds, isUtc: true);
   } on Object {
-    throw const FormatException('Extended Authenticator v1 timestamp is invalid.');
+    throw const FormatException(
+      'Extended Authenticator v1 timestamp is invalid.',
+    );
   }
 }
 

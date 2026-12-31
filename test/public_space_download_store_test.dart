@@ -39,6 +39,37 @@ void main() {
     }
   });
 
+  test(
+    'desktop export uses short sibling names and protects concurrent occupants',
+    () async {
+      final lease = await store.createTempLease('payload.bin');
+      await lease.file.writeAsBytes([1, 2, 3]);
+      final target = File(path.join(sandbox.path, "${'a' * 218}.txt"));
+      final result = _downloadResult(lease, 3);
+      await store.export(
+        download: result,
+        selectedPath: target.path,
+        cancellationToken: ToolboxPublicShareCancellationToken(),
+      );
+      expect(await target.readAsBytes(), [1, 2, 3]);
+      final token = _ConcurrentSave(target);
+      await expectLater(
+        store.export(
+          download: result,
+          selectedPath: target.path,
+          cancellationToken: token,
+        ),
+        throwsA(isA<ToolboxPublicSpaceDownloadException>()),
+      );
+      expect(token.changed, isTrue);
+      expect(await target.readAsBytes(), [7, 8, 9, 10]);
+      final backup = sandbox.listSync().singleWhere(
+        (e) => e.path.contains('.backup.'),
+      );
+      expect(await File(backup.path).readAsBytes(), [1, 2, 3]);
+    },
+  );
+
   _registerLeaseIsolationTest();
   _registerConfirmedCleanupTest();
   _registerStreamingExportTest();
@@ -63,6 +94,20 @@ void main() {
   });
   _registerMobileNoOverwriteTest();
   _registerMobileNameBudgetTest();
+}
+
+class _ConcurrentSave extends ToolboxPublicShareCancellationToken {
+  _ConcurrentSave(this.file);
+  final File file;
+  bool changed = false;
+  @override
+  void throwIfCancelled() {
+    super.throwIfCancelled();
+    if (!changed && !file.existsSync()) {
+      file.writeAsBytesSync([7, 8, 9, 10]);
+      changed = true;
+    }
+  }
 }
 
 void _registerConfirmedCleanupTest() {

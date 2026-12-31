@@ -64,7 +64,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                 child: _SettingsChoiceWrap<CipherVaultLanguage>(
                   value: controller.language,
                   accent: _accent,
-                  onChanged: controller.setLanguage,
+                  onChanged: (value) => _saveDisplayPreference(
+                    context,
+                    controller.setLanguage(value),
+                  ),
                   options: <_SettingsChoice<CipherVaultLanguage>>[
                     _SettingsChoice<CipherVaultLanguage>(
                       value: CipherVaultLanguage.system,
@@ -90,7 +93,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                 child: _SettingsChoiceWrap<CipherVaultThemePreference>(
                   value: controller.theme,
                   accent: const Color(0xFF6D5E9C),
-                  onChanged: controller.setTheme,
+                  onChanged: (value) => _saveDisplayPreference(
+                    context,
+                    controller.setTheme(value),
+                  ),
                   options: <_SettingsChoice<CipherVaultThemePreference>>[
                     _SettingsChoice<CipherVaultThemePreference>(
                       value: CipherVaultThemePreference.system,
@@ -119,7 +125,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                 child: _SettingsChoiceWrap<CipherVaultAccentTheme>(
                   value: controller.accentTheme,
                   accent: controller.accentTheme.seedColor,
-                  onChanged: controller.setAccentTheme,
+                  onChanged: (value) => _saveDisplayPreference(
+                    context,
+                    controller.setAccentTheme(value),
+                  ),
                   options: <_SettingsChoice<CipherVaultAccentTheme>>[
                     for (final accentTheme in CipherVaultAccentTheme.values)
                       _SettingsChoice<CipherVaultAccentTheme>(
@@ -139,7 +148,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                 child: _SettingsChoiceWrap<CipherVaultDensity>(
                   value: controller.density,
                   accent: const Color(0xFF5E6B2D),
-                  onChanged: controller.setDensity,
+                  onChanged: (value) => _saveDisplayPreference(
+                    context,
+                    controller.setDensity(value),
+                  ),
                   options: <_SettingsChoice<CipherVaultDensity>>[
                     _SettingsChoice<CipherVaultDensity>(
                       value: CipherVaultDensity.comfortable,
@@ -359,7 +371,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                       child: _SettingsChoiceWrap<ToolboxCryptoStrength>(
                         value: controller.defaultCryptoStrength,
                         accent: const Color(0xFF8A5A2B),
-                        onChanged: controller.setDefaultCryptoStrength,
+                        onChanged: (value) => _saveDisplayPreference(
+                          context,
+                          controller.setDefaultCryptoStrength(value),
+                        ),
                         options: <_SettingsChoice<ToolboxCryptoStrength>>[
                           for (final strength in ToolboxCryptoStrength.values)
                             _SettingsChoice<ToolboxCryptoStrength>(
@@ -376,7 +391,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                       child: _SettingsChoiceWrap<ToolboxCryptoKeyBits>(
                         value: controller.defaultCryptoKeyBits,
                         accent: const Color(0xFF315F92),
-                        onChanged: controller.setDefaultCryptoKeyBits,
+                        onChanged: (value) => _saveDisplayPreference(
+                          context,
+                          controller.setDefaultCryptoKeyBits(value),
+                        ),
                         options: <_SettingsChoice<ToolboxCryptoKeyBits>>[
                           _SettingsChoice<ToolboxCryptoKeyBits>(
                             value: ToolboxCryptoKeyBits.bits256,
@@ -400,8 +418,12 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                             value:
                                 controller.defaultSteganographyLocatorStrength,
                             accent: const Color(0xFF2F6F5E),
-                            onChanged: controller
-                                .setDefaultSteganographyLocatorStrength,
+                            onChanged: (value) => _saveDisplayPreference(
+                              context,
+                              controller.setDefaultSteganographyLocatorStrength(
+                                value,
+                              ),
+                            ),
                             options:
                                 <
                                   _SettingsChoice<
@@ -431,7 +453,10 @@ class _CipherVaultSettingsPage extends StatelessWidget {
                       child: _SettingsChoiceWrap<ToolboxPasswordVaultStrength>(
                         value: controller.defaultPasswordVaultStrength,
                         accent: const Color(0xFF7A3F4D),
-                        onChanged: controller.setDefaultPasswordVaultStrength,
+                        onChanged: (value) => _saveDisplayPreference(
+                          context,
+                          controller.setDefaultPasswordVaultStrength(value),
+                        ),
                         options:
                             <_SettingsChoice<ToolboxPasswordVaultStrength>>[
                               for (final strength
@@ -798,9 +823,8 @@ String _stegoLocatorStrengthKey(ToolboxSteganographyLocatorStrength strength) {
 
 String _passwordVaultStrengthKey(ToolboxPasswordVaultStrength strength) {
   return switch (strength) {
-    ToolboxPasswordVaultStrength.enhanced =>
-      'toolbox.crypto.password_vault.strength_enhanced',
-    ToolboxPasswordVaultStrength.extreme =>
-      'toolbox.crypto.password_vault.strength_extreme',
+    ToolboxPasswordVaultStrength.standard => 'toolbox.crypto.strength.standard',
+    ToolboxPasswordVaultStrength.enhanced => 'toolbox.crypto.strength.strong',
+    ToolboxPasswordVaultStrength.extreme => 'toolbox.crypto.strength.extreme',
   };
 }

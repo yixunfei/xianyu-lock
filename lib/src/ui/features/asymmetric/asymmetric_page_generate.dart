@@ -25,14 +25,7 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
       final persistGeneratedResult =
           testingWorker == null ||
           widget.persistGeneratedWorkerResultForTesting;
-      setState(() {
-        asymmetricBusy = true;
-        asymmetricError = null;
-        asymmetricStatusMessage = cryptoToolText(
-          context,
-          'toolbox.crypto.asymmetric.generating',
-        );
-      });
+      _beginGeneration();
       final generated = await asymmetricAdmissionController.schedule(
         spec: buildAsymmetricWorkSpec(
           operationId: nextAsymmetricAdmissionOperationId('generate'),
@@ -67,9 +60,20 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
           return;
         }
         displayedResult = persisted.result;
-        await asymmetricReloadManagedKeys(
-          preferredFingerprint: persisted.record.fingerprint,
+        final fingerprint = persisted.record.fingerprint;
+        final refreshed = await asymmetricReloadManagedKeys(
+          preferredFingerprint: fingerprint,
         );
+        if (!asymmetricIsOperationCurrent(operationEpoch) ||
+            !asymmetricAccessUnlocked) {
+          return;
+        }
+        if (!refreshed ||
+            fingerprint != displayedResult.publicKeyFingerprint ||
+            asymmetricSelectedManagedFingerprint != fingerprint) {
+          _showReloadFailure();
+          return;
+        }
       }
       if (!asymmetricIsOperationCurrent(operationEpoch)) {
         return;
@@ -77,7 +81,10 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
       _adoptGeneratedKeyResult(displayedResult, generated.nativeKey);
       nativeKeyAdopted = generated.nativeKey != null;
       if (persistGeneratedResult && asymmetricAccessUnlocked) {
-        await _presentGeneratedKeyActions();
+        await _presentGeneratedKeyActions(
+          displayedResult.publicKeyFingerprint,
+          operationEpoch,
+        );
       }
     } catch (error) {
       asymmetricSetError(
@@ -94,6 +101,33 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
         asymmetricActiveAsymmetricAdmission = null;
       }
     }
+  }
+
+  void _beginGeneration() {
+    setState(() {
+      asymmetricBusy = true;
+      asymmetricError = null;
+      asymmetricStatusMessage = cryptoToolText(
+        context,
+        'toolbox.crypto.asymmetric.generating',
+      );
+    });
+  }
+
+  void _showReloadFailure() {
+    setState(() {
+      asymmetricSelectedManagedFingerprint = null;
+      asymmetricManagedKeys = const [];
+      replaceAsymmetricPrivateKeyHandle(null);
+      asymmetricPublicKeyController.clear();
+      asymmetricKeyPair = null;
+      asymmetricBusy = false;
+      asymmetricStatusMessage = null;
+      asymmetricError = cryptoToolText(
+        context,
+        'toolbox.crypto.asymmetric.saved_reload_failed',
+      );
+    });
   }
 
   void _adoptGeneratedKeyResult(
@@ -279,7 +313,10 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
         .firstOrNull;
   }
 
-  Future<void> _presentGeneratedKeyActions() async {
+  Future<void> _presentGeneratedKeyActions(
+    String fingerprint,
+    int epoch,
+  ) async {
     if (!mounted) {
       return;
     }
@@ -350,7 +387,10 @@ mixin AsymmetricPageGenerate<TConfig extends AsymmetricPageConfig>
         ),
       ),
     );
-    if (!mounted || !asymmetricAccessUnlocked || action == null) {
+    if (!asymmetricIsOperationCurrent(epoch) ||
+        !asymmetricAccessUnlocked ||
+        action == null ||
+        asymmetricSelectedManagedFingerprint != fingerprint) {
       return;
     }
     await asymmetricExportKey(

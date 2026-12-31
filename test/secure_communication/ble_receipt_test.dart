@@ -7,6 +7,23 @@ import 'package:cipher_vault_toolbox/src/features/secure_communication/infrastru
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final length in [478, 479, 480, 481]) {
+    test(
+      'BLE default fragmentation for $length bytes stays within GATT bounds',
+      () {
+        final capsule = Uint8List(length);
+        final session = SecureBleFragmentSession.sender(
+          streamId: 1,
+          capsuleLength: length,
+          fragmentCount: length <= 478 ? 1 : 2,
+        );
+        final frames = session.encodeCapsule(capsule);
+        expect(frames.first.length, 512);
+        expect(frames.every((frame) => frame.length <= 512), isTrue);
+        expect(secureBleReceiptForFrames(frames), hasLength(48));
+      },
+    );
+  }
   _vectorsAndReassembly();
   _receiptChannel();
 }

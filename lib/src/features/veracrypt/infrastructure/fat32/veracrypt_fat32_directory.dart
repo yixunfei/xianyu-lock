@@ -170,7 +170,7 @@ mixin VeraCryptFat32Directory on VeraCryptFat32Access {
     final maxEntries = veracryptMaxFat32DirectoryEntries;
     for (
       var offset = 0;
-      offset + 32 <= bytes.length && entries.length < maxEntries;
+      offset + 32 <= bytes.length && entries.length <= maxEntries;
       offset += 32
     ) {
       final first = bytes[offset];
@@ -203,7 +203,7 @@ mixin VeraCryptFat32Directory on VeraCryptFat32Access {
         entries.add(entry);
       }
     }
-    if (entries.length >= maxEntries) {
+    if (entries.length > maxEntries) {
       throw const ToolboxVeraCryptFat32Exception(
         ToolboxVeraCryptFat32ErrorCode.directoryTooLarge,
       );

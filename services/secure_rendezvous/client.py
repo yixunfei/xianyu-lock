@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+from contextlib import closing
 import json
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -40,6 +41,9 @@ class RendezvousClient:
         parsed = urlparse(self.base_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError("base_url must be an absolute http(s) URL")
+        if parsed.query or parsed.fragment or parsed.params:
+            raise ValueError("base_url must contain only an origin and optional path prefix")
+        path = parsed.path.rstrip("/") + path
         try:
             hostname = parsed.hostname
             port = parsed.port
@@ -60,12 +64,30 @@ class RendezvousClient:
             request_headers["Authorization"] = f"Bearer {token}"
         try:
             connection.request(method, path, body=body, headers=request_headers)
-            response = connection.getresponse()
-            payload = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(payload) > MAX_RESPONSE_BYTES:
-                raise RendezvousError(response.status, "response exceeded bound")
-            content_type = response.getheader("content-type", "application/octet-stream")
-            status = response.status
+            with closing(connection.getresponse()) as response:
+                status = response.status
+                expected = {"POST": (201,), "GET": (200, 204), "PUT": (204,), "DELETE": (204,)}
+                if status < 400 and status not in expected[method]:
+                    raise RendezvousError(status, "unexpected response status")
+                offer = method == "GET" and path.endswith("/offer") and status == 200
+                limit = 4096 if offer else MAX_RESPONSE_BYTES
+                declared = response.getheader("content-length")
+                if declared is not None and (
+                    not declared.isascii() or not declared.isdecimal() or len(declared) > 20
+                    or int(declared) > limit or response.getheader("transfer-encoding") is not None
+                ):
+                    raise RendezvousError(status, "invalid response length")
+                try:
+                    payload = response.read(limit + 1)
+                except http.client.IncompleteRead:
+                    raise RendezvousError(status, "truncated response") from None
+                if len(payload) > limit or (declared is not None and int(declared) != len(payload)):
+                    raise RendezvousError(status, "invalid response length")
+                content_type = response.getheader("content-type", "").split(";")[0].strip().lower()
+                if ((offer and (not payload or content_type != "application/octet-stream"))
+                        or (status == 204 and payload)
+                        or (status == 201 and content_type != "application/json")):
+                    raise RendezvousError(status, "invalid response body")
         finally:
             connection.close()
         if status >= 400:
@@ -73,6 +95,8 @@ class RendezvousClient:
         return status, payload, content_type
 
     def create(self, digest: str, ttl: int = 120) -> dict:
+        if type(ttl) is not int or not 1 <= ttl <= 120:
+            raise ValueError("Invalid lifetime")
         body = json.dumps({"bindingDigest": digest, "ttl": ttl}, separators=(",", ":")).encode("ascii")
         _, payload, _ = self._request("POST", "/v1/rooms", headers={"Content-Type": "application/json"}, body=body)
         return json.loads(payload.decode("ascii"))

@@ -99,6 +99,7 @@ void _registerReplacementTests() {
       expect(session.direct, isNull);
       expect(session.relay, isNull);
       expect(session.requiresReopen, isTrue);
+      await expectLater(session.bindDirectTransport(null), throwsStateError);
     },
   );
 }
@@ -154,6 +155,32 @@ void _registerRevocationTests() {
 }
 
 void _registerForegroundRebinding() {
+  test(
+    'clearing a direct route waits for suspension and is idempotent',
+    () async {
+      final session = channelSession();
+      addTearDown(session.dispose);
+      final closing = Completer<void>();
+      final old = _Adapter(SecureTransportKind.direct, closing: closing.future);
+      await session.bindDirectTransport(old);
+      final suspension = session.suspend();
+      await old.closeStarted.future;
+      var cleared = false;
+      final cleanup = session
+          .bindDirectTransport(null)
+          .then((_) => cleared = true);
+      await Future<void>.delayed(Duration.zero);
+      expect(cleared, isFalse);
+      closing.complete();
+      await suspension;
+      await cleanup;
+      await session.bindDirectTransport(null);
+      expect(old.closes, 1);
+      expect(session.requiresReopen, isFalse);
+      expect(session.direct, isNull);
+    },
+  );
+
   test('foreground rebinding creates a fresh route after suspension', () async {
     final session = channelSession();
     addTearDown(session.dispose);

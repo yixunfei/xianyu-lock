@@ -46,7 +46,8 @@ final class CryptoNative {
     int maximumUtf8Bytes = 4096,
   }) => _unsupported();
 
-  static CryptoNativeProtectedCredentialParseResult parseAuthenticatorExtendedV1OtpAuth(
+  static CryptoNativeProtectedCredentialParseResult
+  parseAuthenticatorExtendedV1OtpAuth(
     CryptoNativeCredentialHandle protectedUri, {
     int outputCapacity = 16 * 1024,
   }) => _unsupported();

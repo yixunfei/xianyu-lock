@@ -23,6 +23,7 @@ import 'authenticator_v1_account_card.dart';
 import 'authenticator_v1_dialogs.dart';
 import 'authenticator_v1_display_policy.dart';
 import 'authenticator_v1_persistence_coordinator.dart';
+import 'authenticator_v1_recovery.dart';
 import 'authenticator_v1_rollback_coordinator.dart';
 
 class AuthenticatorV1Page extends StatefulWidget {
@@ -90,7 +91,10 @@ abstract class _AuthenticatorV1PageStateBase extends State<AuthenticatorV1Page>
   Future<void> _addAccount();
   Future<void> _editAccount(AuthenticatorV1Account? existing);
   Future<void> _deleteAccount(AuthenticatorV1Account account);
-  Future<void> _revealIdentity(AuthenticatorV1Account account);
+  Future<void> _revealIdentity(
+    AuthenticatorV1Account account, {
+    bool issuer = false,
+  });
   Future<void> _revealCode(AuthenticatorV1Account account);
   Future<void> _copyCode(AuthenticatorV1Account account);
   Future<void> _changeCredential();
@@ -100,6 +104,7 @@ abstract class _AuthenticatorV1PageStateBase extends State<AuthenticatorV1Page>
     required String titleKey,
     required String messageKey,
     required int maximumBytes,
+    String confirmKey = 'toolbox.crypto.otp.auth_review_save_action',
     bool allowEmpty = false,
   });
   Future<bool> _ensureKdfProtection(PasswordVaultV1KdfParameters kdf);
@@ -293,35 +298,6 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
       ),
     ),
   );
-  Widget _repositoryAction() {
-    final (key, icon, label, action) = switch (_location?.repositoryExists) {
-      null => (
-        'authenticator_v1_retry',
-        Icons.refresh,
-        'toolbox.crypto.otp.auth_retry',
-        _retry,
-      ),
-      true => (
-        'authenticator_v1_unlock',
-        Icons.lock_open_rounded,
-        'toolbox.crypto.otp.auth_unlock_action',
-        _unlock,
-      ),
-      false => (
-        'authenticator_v1_create',
-        Icons.add_moderator_rounded,
-        'toolbox.crypto.otp.auth_create_action',
-        _create,
-      ),
-    };
-    return FilledButton.icon(
-      key: ValueKey(key),
-      onPressed: _busy ? null : action,
-      icon: Icon(icon),
-      label: Text(cryptoToolText(context, label)),
-    );
-  }
-
   Future<void> _retry() async {
     setState(() => _loading = true);
     await _initialize();
@@ -347,7 +323,15 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
                 cryptoToolText(context, 'toolbox.crypto.otp.auth_locked_body'),
               ),
               const SizedBox(height: 16),
-              SizedBox(width: double.infinity, child: _repositoryAction()),
+              AuthenticatorV1LockedActions(
+                location: _location,
+                busy: _busy,
+                retry: _retry,
+                unlock: _unlock,
+                create: _create,
+                review: _reviewRecovery,
+                archive: () => _reviewRecovery(archive: true),
+              ),
             ],
           ),
         ),
@@ -367,7 +351,7 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _trustBanner(context, workspace),
+        authenticatorTrustBanner(context, workspace, _busy ? null : _reanchor),
         _statusCard(context),
         const SizedBox(height: 12),
         _workspaceHeader(context, workspace),
@@ -399,9 +383,9 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
               child: AuthenticatorV1AccountCard(
                 account: account,
                 busy: _busy,
-                readOnly:
-                    workspace.trust == AuthenticatorV1RollbackTrust.readOnly,
+                readOnly: !workspace.canWrite,
                 onRevealIdentity: () => _revealIdentity(account),
+                onRevealIssuer: () => _revealIdentity(account, issuer: true),
                 onReveal: () => _revealCode(account),
                 onCopy: () => _copyCode(account),
                 onEdit: () => _editAccount(account),
@@ -440,14 +424,16 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
             runSpacing: 8,
             children: <Widget>[
               FilledButton.icon(
-                onPressed: _busy ? null : _addAccount,
+                onPressed: _busy || !workspace.canWrite ? null : _addAccount,
                 icon: const Icon(Icons.add_rounded),
                 label: Text(
                   cryptoToolText(context, 'toolbox.crypto.otp.auth_add_action'),
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: _busy ? null : _changeCredential,
+                onPressed: _busy || !workspace.canWrite
+                    ? null
+                    : _changeCredential,
                 icon: const Icon(Icons.password_rounded),
                 label: Text(
                   cryptoToolText(
@@ -510,52 +496,51 @@ mixin _AuthenticatorV1PagePresentation on _AuthenticatorV1PageStateBase {
     );
   }
 
-  Widget _trustBanner(
-    BuildContext context,
-    AuthenticatorV1Workspace workspace,
-  ) {
-    if (workspace.trust == AuthenticatorV1RollbackTrust.trusted) {
-      return const SizedBox.shrink();
-    }
-    final readOnly = workspace.trust == AuthenticatorV1RollbackTrust.readOnly;
-    return Card(
-      color: Theme.of(context).colorScheme.errorContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: <Widget>[
-            const Icon(Icons.warning_amber_rounded),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                cryptoToolText(
-                  context,
-                  readOnly
-                      ? 'toolbox.crypto.otp.auth_trust_untrusted_banner'
-                      : 'toolbox.crypto.otp.auth_trust_unavailable_banner',
-                  params: <String, Object?>{
-                    'risk': cryptoToolText(
-                      context,
-                      'toolbox.crypto.otp.auth_rollback_detected_title',
-                    ),
-                  },
-                ),
-              ),
-            ),
-            if (readOnly)
-              TextButton(
-                onPressed: _busy ? null : _reanchor,
-                child: Text(
-                  cryptoToolText(
-                    context,
-                    'toolbox.crypto.otp.auth_rollback_reanchor_action',
-                  ),
-                ),
-              ),
-          ],
-        ),
+  Future<void> _reviewRecovery({bool archive = false}) async {
+    final location = _location;
+    if (location == null || _busy) return;
+    final epoch = _operationEpoch.begin();
+    bool current() => _isOperationCurrent(epoch);
+    final recovery = AuthenticatorV1Recovery(
+      persistence: _persistence,
+      attempts: _attemptLimiter,
+      attemptKey: _attemptKey,
+      isCurrent: current,
+      ensureProtection: _ensureKdfProtection,
+      reportError: _setError,
+      prompt: (title) => _promptCredential(
+        titleKey: title,
+        messageKey: 'toolbox.crypto.otp.auth_unlock_body',
+        confirmKey: location.needsRecovery
+            ? 'toolbox.crypto.otp.auth_recovery_promote_action'
+            : 'toolbox.crypto.otp.auth_recovery_purge_confirm_action',
+        maximumBytes: _maximumMasterCredentialBytes,
       ),
     );
+    await _runBusy(() async {
+      try {
+        final count = archive
+            ? await recovery.archive(context, location)
+            : await recovery.review(context, location);
+        if (count == null || !current()) return;
+        if (archive) {
+          _setStatus(
+            'toolbox.crypto.otp.auth_archived',
+            params: {'count': count},
+          );
+        } else if (location.needsRecovery) {
+          _setStatus('toolbox.crypto.otp.auth_recovery_promoted');
+        } else {
+          _setStatus(
+            'toolbox.crypto.otp.auth_cleanup_history_done',
+            params: {'count': count},
+          );
+        }
+      } finally {
+        final latest = await _persistence.locate();
+        if (current()) _location = latest;
+      }
+    });
   }
 }
 
@@ -613,6 +598,7 @@ mixin _AuthenticatorV1PageRepositoryOperations
     final location = _location;
     if (location == null ||
         location.repositoryExists ||
+        location.needsRecovery ||
         !await _ensureKdfProtection(AuthenticatorV1Repository.defaultKdf)) {
       return;
     }
@@ -731,6 +717,11 @@ mixin _AuthenticatorV1PageRepositoryOperations
               : 'toolbox.crypto.otp.auth_error_corrupt',
         );
       }
+    } on AuthenticatorV1ConfirmationCancelled {
+      if (_isOperationCurrent(operationEpoch)) {
+        _setStatus('toolbox.crypto.otp.auth_locked');
+      }
+      return;
     } on AuthenticatorV1TrustRejected {
       _setError('toolbox.crypto.otp.auth_rollback_detected_title');
     } finally {
@@ -771,11 +762,21 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
     if (!_isOperationCurrent(operationEpoch, workspace: workspace)) {
       return;
     }
-    final draft = await _prepareAccountEdit(
-      form: form,
-      existing: existing,
-      workspace: workspace,
-    );
+    final AuthenticatorV1AccountDraft? prepared;
+    try {
+      prepared = await _prepareAccountEdit(
+        form: form,
+        existing: existing,
+        workspace: workspace,
+        operationEpoch: operationEpoch,
+      );
+    } on Object catch (error) {
+      if (_isOperationCurrent(operationEpoch, workspace: workspace)) {
+        _setError(authenticatorV1OperationErrorKey(error));
+      }
+      return;
+    }
+    final draft = prepared;
     if (draft == null) return;
     try {
       await _runBusy(() async {
@@ -806,6 +807,7 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
 
   Future<AuthenticatorV1AccountDraft?> _prepareAccountEdit({
     required AuthenticatorV1AccountFormDraft form,
+    required int operationEpoch,
     required AuthenticatorV1Account? existing,
     required AuthenticatorV1Workspace workspace,
   }) async {
@@ -821,6 +823,9 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
               allowEmpty: true,
             )
           : workspace.session.retainIssuerForUpdate(existing!);
+      if (!_isOperationCurrent(operationEpoch, workspace: workspace)) {
+        return null;
+      }
       if (form.replaceIdentity && issuer == null) return null;
       if (issuer?.utf8Length == 0) {
         issuer!.dispose();
@@ -833,6 +838,9 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
               maximumBytes: _maximumAccountNameBytes,
             )
           : workspace.session.retainAccountNameForUpdate(existing!);
+      if (!_isOperationCurrent(operationEpoch, workspace: workspace)) {
+        return null;
+      }
       if (accountName == null) return null;
       seed = form.replaceSeed
           ? await _promptCredential(
@@ -841,6 +849,9 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
               maximumBytes: _maximumSeedBytes,
             )
           : workspace.session.retainSeedForUpdate(existing!);
+      if (!_isOperationCurrent(operationEpoch, workspace: workspace)) {
+        return null;
+      }
       if (seed == null) return null;
       final draft = AuthenticatorV1AccountDraft(
         type: form.type,
@@ -919,11 +930,16 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
   }
 
   @override
-  Future<void> _revealIdentity(AuthenticatorV1Account account) async {
+  Future<void> _revealIdentity(
+    AuthenticatorV1Account account, {
+    bool issuer = false,
+  }) async {
     final operationEpoch = _operationEpoch.begin();
     final workspace = _workspace;
     if (workspace == null ||
-        !await _ensureCredentialProtection(_maximumAccountNameBytes) ||
+        !await _ensureCredentialProtection(
+          issuer ? _maximumIssuerBytes : _maximumAccountNameBytes,
+        ) ||
         !await _authorize(workspace: workspace, write: false)) {
       return;
     }
@@ -934,13 +950,18 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
     CryptoNativeCredentialHandle? identity;
     try {
       _setBusy(true);
-      identity = workspace.session.retainAccountNameForUpdate(account);
+      identity = issuer
+          ? workspace.session.retainIssuerForUpdate(account)
+          : workspace.session.retainAccountNameForUpdate(account);
+      if (identity == null) return;
       final result = await _secureSecret.revealCredential(
         identity,
         ToolboxSecureSecretReveal(
           title: cryptoToolText(
             context,
-            'toolbox.crypto.password_vault.v1_record_username',
+            issuer
+                ? 'toolbox.crypto.otp.manual_issuer'
+                : 'toolbox.crypto.password_vault.v1_record_username',
           ),
           dismissLabel: MaterialLocalizations.of(context).closeButtonLabel,
           maximumDuration: _revealTtl,
@@ -1014,7 +1035,8 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
     if (!_isOperationCurrent(operationEpoch, workspace: workspace)) {
       return;
     }
-    if (write && !await _confirmHotp(account)) {
+    if (write &&
+        (!mounted || !await confirmAuthenticatorHotp(context, account))) {
       return;
     }
     if (!mounted ||
@@ -1083,8 +1105,8 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
         copied: copy,
         consumedCounter: write ? account.counter : null,
       );
-    } on Object {
-      _setError('toolbox.crypto.otp.auth_error_unknown');
+    } on Object catch (error) {
+      _setError(authenticatorV1OperationErrorKey(error));
       if (workspace.isClosed) {
         _lock(silent: true);
       }
@@ -1093,49 +1115,6 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
       _setBusy(false);
       _scheduleAutoLock();
     }
-  }
-
-  Future<bool> _confirmHotp(AuthenticatorV1Account account) async {
-    if (!mounted) {
-      return false;
-    }
-    return await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (dialogContext) => AlertDialog(
-            title: Text(
-              cryptoToolText(
-                context,
-                'toolbox.crypto.otp.auth_hotp_confirm_title',
-              ),
-            ),
-            content: Text(
-              cryptoToolText(
-                context,
-                'toolbox.crypto.otp.auth_hotp_confirm_body',
-                params: <String, Object?>{'counter': account.counter!},
-              ),
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: Text(
-                  MaterialLocalizations.of(context).cancelButtonLabel,
-                ),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: Text(
-                  cryptoToolText(
-                    context,
-                    'toolbox.crypto.otp.auth_hotp_generate_action',
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ) ??
-        false;
   }
 
   void _handleCodeActionResult(
@@ -1157,12 +1136,9 @@ mixin _AuthenticatorV1PageAccountOperations on _AuthenticatorV1PageStateBase {
       );
       return;
     }
-    if (hotp) {
-      _setError('toolbox.crypto.otp.auth_hotp_code_release_failed');
-      _lock(silent: true);
-    } else if (result.status != ToolboxSecureSecretActionStatus.cancelled) {
-      _setError('toolbox.crypto.otp.auth_error_unknown');
-    }
+    final error = authenticatorActionError(result.status, hotp: hotp);
+    if (error != null) _setError(error);
+    if (hotp) _lock(silent: true);
   }
 
   @override
@@ -1271,6 +1247,7 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
     required String titleKey,
     required String messageKey,
     required int maximumBytes,
+    String confirmKey = 'toolbox.crypto.otp.auth_review_save_action',
     bool allowEmpty = false,
   }) async {
     final boundedMaximum = math.min(maximumBytes, _nativeMaximumUtf8Bytes);
@@ -1281,10 +1258,7 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
       ToolboxSecureSecretPrompt(
         title: cryptoToolText(context, titleKey),
         message: cryptoToolText(context, messageKey),
-        confirmLabel: cryptoToolText(
-          context,
-          'toolbox.crypto.otp.auth_review_save_action',
-        ),
+        confirmLabel: cryptoToolText(context, confirmKey),
         cancelLabel: MaterialLocalizations.of(context).cancelButtonLabel,
         invalidLabel: cryptoToolText(
           context,
@@ -1355,7 +1329,10 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
       workspace: workspace,
       write: write,
     );
-    if (!allowed && write && mounted) {
+    if (!allowed &&
+        write &&
+        mounted &&
+        workspace.trust != AuthenticatorV1RollbackTrust.degraded) {
       _setError('toolbox.crypto.otp.auth_rollback_detected_title');
     }
     return allowed;
@@ -1374,11 +1351,7 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
     try {
       await action();
     } on Object catch (error) {
-      _setError(
-        error is CryptoNativeException && error.isMemoryLockUnavailable
-            ? 'toolbox.crypto.secure_input.error.memory_protection'
-            : 'toolbox.crypto.otp.auth_error_unknown',
-      );
+      _setError(authenticatorV1OperationErrorKey(error));
       if (_workspace?.isClosed == true) {
         _lock(silent: true);
       }
@@ -1429,6 +1402,9 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
       return;
     }
     _searchController.clear();
+    if (workspace != null) {
+      unawaited(_refreshLockedLocation(_operationEpoch.capture()));
+    }
     setState(() {
       if (!silent) {
         _statusKey = 'toolbox.crypto.otp.auth_locked';
@@ -1437,6 +1413,17 @@ mixin _AuthenticatorV1PageSecurityOperations on _AuthenticatorV1PageStateBase {
         _errorParams = null;
       }
     });
+  }
+
+  Future<void> _refreshLockedLocation(int epoch) async {
+    try {
+      final location = await _persistence.locate();
+      if (mounted && epoch == _operationEpoch.capture() && !_unlocked) {
+        setState(() => _location = location);
+      }
+    } on Object {
+      // Keep the last usable location if another writer is still committing.
+    }
   }
 
   @override

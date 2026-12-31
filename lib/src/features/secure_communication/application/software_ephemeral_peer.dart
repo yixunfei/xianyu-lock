@@ -629,6 +629,9 @@ extension SoftwareEphemeralConnectionSetup on SoftwareEphemeralPeer {
       channel.dispose();
       return null;
     }
+    _listener = null;
+    listeningPort = null;
+    listener.dispose();
     return channel;
   });
 

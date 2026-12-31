@@ -221,6 +221,9 @@ mixin SteganographyPageResourceExecution<
         inputBytes: inputBytes,
         outputBytes: 0,
         carrierBytes: carrierBytes,
+        carrierSource: stage == StegoSecurityWorkStage.capacityCarrier
+            ? sources.first!
+            : null,
         decodedPixelBytes: decodedPixelBytes,
         keyFileBytes: 0,
         kdfMemoryBytes: 0,

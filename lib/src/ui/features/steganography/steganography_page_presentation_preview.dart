@@ -182,13 +182,23 @@ mixin SteganographyPagePresentationPreview<
         context,
         'cipher_vault.ui.image_preview.0bc6c6304b1c',
       ),
-      subtitle: cryptoToolText(
-        context,
-        'cipher_vault.ui.source_image_on_the_left_stego_png_o.cfaa355a469f',
-      ),
+      subtitle: steganographyOutputPreview == null
+          ? null
+          : steganographyEmbedResult?.outputExtension.toUpperCase(),
       children: <Widget>[
         LayoutBuilder(
           builder: (context, constraints) {
+            if (steganographyOutputPreview == null ||
+                steganographySourcePreview == null) {
+              final source = steganographyOutputPreview == null;
+              return steganographyImageTile(
+                context: context,
+                titleKey: source
+                    ? 'cipher_vault.ui.source.bd1f1bbdfe8e'
+                    : 'cipher_vault.ui.stego.1cc36bd69b84',
+                image: steganographyOutputPreview ?? steganographySourcePreview,
+              );
+            }
             final compact = constraints.maxWidth < 520;
             final tiles = <Widget>[
               Expanded(

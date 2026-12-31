@@ -1,16 +1,23 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as path;
+
 import '../../../core/crypto/strict_utf8_validation.dart';
+import '../../../core/io/publish_new_file.dart';
 import '../application/text_steganography_output_port.dart';
 import '../domain/text_steganography_application_models.dart';
 import '../domain/text_steganography_models.dart';
 
 final class TextSteganographyFileOutputWriter
     implements TextSteganographyPublicOutputWriter {
-  const TextSteganographyFileOutputWriter({required this.choosePath});
+  const TextSteganographyFileOutputWriter({
+    required this.choosePath,
+    this.beforeCommitForTesting,
+  });
 
   final Future<String?> Function() choosePath;
+  final Future<void> Function()? beforeCommitForTesting;
 
   @override
   Future<String?> save(
@@ -19,11 +26,11 @@ final class TextSteganographyFileOutputWriter
         TextSteganographyCarrierPoolBudget.defaultBudget,
   }) async {
     _validateCarriers(carriers, poolBudget);
-    final path = await choosePath();
-    if (path == null || path.trim().isEmpty) {
+    final selectedPath = await choosePath();
+    if (selectedPath == null || selectedPath.trim().isEmpty) {
       return null;
     }
-    final target = File(path).absolute;
+    final target = File(selectedPath).absolute;
     final type = await FileSystemEntity.type(target.path, followLinks: false);
     if (type != FileSystemEntityType.notFound) {
       throw const TextSteganographyCarrierImportException(
@@ -39,16 +46,15 @@ final class TextSteganographyFileOutputWriter
         TextSteganographyCarrierImportErrorCode.invalidFile,
       );
     }
-    final pending = File('${target.path}.cvt-pending');
-    if (await FileSystemEntity.type(pending.path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      throw const TextSteganographyCarrierImportException(
-        TextSteganographyCarrierImportErrorCode.invalidFile,
-      );
-    }
-    var committed = false;
+    // A previous interrupted save may still own <target>.cvt-pending.
+    // Keep each attempt independent, even when two saves choose the same name.
+    Directory? staging;
+    File? uncommitted;
     try {
-      await pending.create(exclusive: true);
+      staging = await target.parent.createTemp('.cvt-text-');
+      final pending = await File(path.join(staging.path, 'output.cvt-pending'))
+          .create(exclusive: true);
+      uncommitted = pending;
       if (await FileSystemEntity.type(pending.path, followLinks: false) !=
           FileSystemEntityType.file) {
         throw const TextSteganographyCarrierImportException(
@@ -60,7 +66,7 @@ final class TextSteganographyFileOutputWriter
         var written = 0;
         for (var index = 0; index < carriers.length; index += 1) {
           final bytes = utf8.encode(carriers[index]);
-          if (written > poolBudget.maximumSourceBytes - bytes.length) {
+          if (written > poolBudget.maximumOutputBytes - bytes.length) {
             throw const TextSteganographyCarrierImportException(
               TextSteganographyCarrierImportErrorCode.carrierLimit,
             );
@@ -74,7 +80,7 @@ final class TextSteganographyFileOutputWriter
         }
         await output.flush();
         if (written <= 0 ||
-            written > poolBudget.maximumSourceBytes ||
+            written > poolBudget.maximumOutputBytes ||
             await output.length() != written) {
           throw const TextSteganographyCarrierImportException(
             TextSteganographyCarrierImportErrorCode.invalidFile,
@@ -83,8 +89,10 @@ final class TextSteganographyFileOutputWriter
       } finally {
         await output.close();
       }
-      await pending.rename(target.path);
-      committed = true;
+      final beforeCommit = beforeCommitForTesting;
+      if (beforeCommit != null) await beforeCommit();
+      publishNewFile(pending, target);
+      uncommitted = null;
       return target.path;
     } on TextSteganographyCarrierImportException {
       rethrow;
@@ -93,12 +101,11 @@ final class TextSteganographyFileOutputWriter
         TextSteganographyCarrierImportErrorCode.invalidFile,
       );
     } finally {
-      if (!committed) {
-        try {
-          await pending.delete();
-        } on Object {
-          // The pending leaf is explicit and adjacent to the selected target.
-        }
+      try {
+        await uncommitted?.delete();
+        await staging?.delete();
+      } on FileSystemException {
+        // Never remove other files or change an already published result.
       }
     }
   }

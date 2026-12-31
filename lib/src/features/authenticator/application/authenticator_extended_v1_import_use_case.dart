@@ -38,7 +38,9 @@ final class AuthenticatorExtendedV1ImportUseCase {
       scannerRouteId: scannerRouteId,
     )) {
       staging.invalidate();
-      throw StateError('Extended Authenticator v1 import context is no longer valid.');
+      throw StateError(
+        'Extended Authenticator v1 import context is no longer valid.',
+      );
     }
     final review = staging.review;
     if (review == null || !review.accepted) {
@@ -89,7 +91,8 @@ final class AuthenticatorExtendedV1DuplicateException implements Exception {
   final String accountName;
 
   @override
-  String toString() => 'Extended Authenticator v1 account already exists: $accountName.';
+  String toString() =>
+      'Extended Authenticator v1 account already exists: $accountName.';
 }
 
 final class AuthenticatorExtendedV1ImportCommitResult {

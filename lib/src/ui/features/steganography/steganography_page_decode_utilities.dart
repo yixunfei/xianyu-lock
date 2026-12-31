@@ -44,25 +44,7 @@ mixin SteganographyPageDecodeUtilities<TConfig extends SteganographyPageConfig>
     Uint8List? source,
   ) async {
     final key = steganographyCurrentSourceFailureKey(source);
-    final status = await steganographyDecodeFailureTracker.registerFailure(key);
-    if (!status.lockActivated) {
-      return status;
-    }
-    steganographyDecodeUnlockTimer?.cancel();
-    steganographyDecodeUnlockTimer = Timer(
-      steganographyDecodeFailureTracker.lockDuration,
-      () async {
-        if (!mounted || !steganographyOperationEpoch.isActive) {
-          return;
-        }
-        await steganographyDecodeFailureTracker.remainingForKey(key);
-        if (!mounted || !steganographyOperationEpoch.isActive) {
-          return;
-        }
-        setState(() {});
-      },
-    );
-    return status;
+    return steganographyDecodeFailureTracker.registerFailure(key);
   }
 
   @override
@@ -99,7 +81,10 @@ mixin SteganographyPageDecodeUtilities<TConfig extends SteganographyPageConfig>
 
   @override
   String steganographyDecodeLockText(BuildContext context, Duration remaining) {
-    final minutes = math.max(1, remaining.inMinutes + 1);
+    final minutes = math.max(
+      1,
+      (remaining.inMicroseconds / Duration.microsecondsPerMinute).ceil(),
+    );
     return cryptoToolText(
       context,
       'cipher_vault.ui.reveal_for_the_current_file_is.c2ac6b41df',

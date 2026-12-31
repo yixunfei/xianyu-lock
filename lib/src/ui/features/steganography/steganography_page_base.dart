@@ -305,8 +305,7 @@ abstract interface class SteganographyPagePresentationOperations {
     required String purpose,
     required int maxBytes,
     required void Function(CryptoPickedFile file, Uint8List bytes) onPicked,
-    required String errorZh,
-    required String errorEn,
+    required String errorKey,
   });
 
   int steganographyMaxMediaPickBytes(ToolboxSteganographyMediaKind kind);

@@ -187,6 +187,29 @@ void _registerExplicitReplacementCommitsVerifiedBytesAndRemovesBackup() {
 }
 
 void _registerReplacementRejectsATargetChangedAfterSelection() {
+  test('replacement validates the actual displaced file', () async {
+    final target = await File('${directory.path}/commit-race')
+        .writeAsBytes([1, 2, 3]);
+    var edited = false;
+    await expectLater(
+      ToolboxCryptoTransactionalFileWriter(
+        beforeDisplacementForTesting: (file) {
+          file.writeAsBytesSync([4, 5, 6]);
+          edited = true;
+        },
+      ).writeReplacing(target: target, bytes: Uint8List.fromList([7, 8, 9])),
+      throwsA(
+        isA<ToolboxCryptoFileWriteException>().having(
+          (e) => e.code,
+          'code',
+          ToolboxCryptoFileWriteError.replacementTargetChanged,
+        ),
+      ),
+    );
+    expect(edited, isTrue);
+    expect(await target.readAsBytes(), [4, 5, 6]);
+  });
+
   test('replacement rejects a target changed after selection', () async {
     final target = File(
       '${directory.path}${Platform.pathSeparator}replace-race.bin',
@@ -487,7 +510,8 @@ Future<List<FileSystemEntity>> _transactionLeaves(Directory directory) {
         (entity) =>
             entity.path.contains('.pending.') ||
             entity.path.contains('.cvt-replace-') ||
-            entity.path.contains('.cvt-displaced-'),
+            entity.path.contains('.cvt-displaced-') ||
+            entity.path.contains('.cvt.backup.'),
       )
       .toList();
 }

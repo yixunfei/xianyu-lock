@@ -32,6 +32,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Invoke-CvtFlutter {
+  param([string[]]$Arguments)
+  & flutter @Arguments
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 function Set-TextParam {
   param(
     [Parameter(Mandatory = $true)]
@@ -71,16 +77,18 @@ if ($Task -eq 'verify-pq-file') {
 Push-Location $root
 try {
   if ($Task -eq 'doctor') {
-    flutter --version
-    flutter doctor -v
-    flutter pub get
+    Invoke-CvtFlutter -Arguments @('--version')
+    Invoke-CvtFlutter -Arguments @('doctor','-v')
+    Invoke-CvtFlutter -Arguments @('pub','get')
   } elseif ($Task -eq 'run') {
     $runParams = @{}
     Set-TextParam -Params $runParams -Name 'Device' -Value $Device
     if ($FlutterArgs.Count -gt 0) {
       $runParams['FlutterArgs'] = $FlutterArgs
     }
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot 'run_app.ps1') @runParams
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } elseif ($Task -eq 'test') {
     if ($TestSuite -eq 'full') {
       $testParams = @{}
@@ -96,7 +104,9 @@ try {
       if ($TestIdleTimeoutSeconds -gt 0) {
         $testParams['TestIdleTimeoutSeconds'] = $TestIdleTimeoutSeconds
       }
+      $global:LASTEXITCODE = 0
       & (Join-Path $PSScriptRoot 'test_all.ps1') @testParams
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
       $testParams = @{
         Suite = $TestSuite
@@ -119,7 +129,9 @@ try {
       if ($FlutterArgs.Count -gt 0) {
         $testParams['FlutterArgs'] = $FlutterArgs
       }
+      $global:LASTEXITCODE = 0
       & (Join-Path $PSScriptRoot 'run_test_suite.ps1') @testParams
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
   } elseif ($Task -eq 'build') {
     $buildParams = @{
@@ -133,7 +145,9 @@ try {
     if ($FlutterArgs.Count -gt 0) {
       $buildParams['FlutterArgs'] = $FlutterArgs
     }
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot 'build_release.ps1') @buildParams
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } elseif ($Task -eq 'release') {
     $releaseParams = @{
       Target = $Target
@@ -168,9 +182,11 @@ try {
     if ($FlutterArgs.Count -gt 0) {
       $releaseParams['FlutterArgs'] = $FlutterArgs
     }
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot 'package_release.ps1') @releaseParams
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } elseif ($Task -eq 'clean') {
-    flutter clean
+    Invoke-CvtFlutter -Arguments @('clean')
     if (Test-Path 'dist') {
       Remove-Item -Path 'dist' -Recurse -Force
     }

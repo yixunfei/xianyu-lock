@@ -59,7 +59,7 @@ $d = 'verification/post_quantum_probe/fixtures'
 | --- | --- |
 | X-Wing | `fixtures/xwing-11.txt` 来自草案 -11 附录 C 的全部三组。列依次为 seed、eseed、公钥 SHA-256、enc SHA-256、共享秘密。测试按种子重新生成全部字节，执行确定性封装和解封。[草案原文](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt) |
 | ML-KEM-768 与 ML-DSA-65 | 两份 keyGen 文件各含 tgId 2 的 tcId 26–50，列为 tcId、种子、标准公钥与展开私钥的 SHA-256。ML-KEM 使用 d 接 z。NIST 源文件 SHA-256 分别为 `1708c2d54d17a53577cd56694c002ef7a6687baaf05d567a077fee770a56d713`、`d4f2771fcb883f8cb77503b6e10416b0e2d4f7c20f5cd4998fa387a3b8ac9c8c`。[FIPS 203 ACVP](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-keyGen-FIPS203) · [FIPS 204 ACVP](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-DSA-keyGen-FIPS204) |
-| 两种实现 | Rust 锁定 hpke 0.14.0、x-wing 0.1.1、ml-kem 0.3.4、ml-dsa 0.1.2，KEM 和签名启用 zeroize。Go 1.27.3 使用标准库 crypto/hpke 和 crypto/mldsa。正反向均用随机对象 ID、DEK、HPKE 封装和随机化签名。私钥输入分别为确定的 32 字节测试种子 |
+| 两种实现 | Rust 锁定 hpke 0.14.1、x-wing 0.1.1、ml-kem 0.3.4、ml-dsa 0.1.3，KEM 和签名启用 zeroize。Go 1.27.3 使用标准库 crypto/hpke 和 crypto/mldsa。正反向均用随机对象 ID、DEK、HPKE 封装和随机化签名。私钥输入分别为确定的 32 字节测试种子 |
 | 异常输入 | 用例覆盖非法 ML-KEM 公钥编码、头字段和 KID 改动、剥离签名、截断、尾随、损坏的包装和记录、空内容、恰好 256 KiB 的内容。另有用例对损坏记录重新签名，要求正确外签也不能使损坏对象通过。Go 的文件接收用例专门校验约定的合成消息 |
 | 实现差异 | X25519 公钥分量全零时，hpke 0.14.0 的 setup_sender 成功，Go 的 NewSender 返回错误。hpke 0.14.0 的 DeriveKeyPair 使用 HPKE-PQ 带标签的 SHAKE 派生，与 X-Wing -11 §5.6 的 SHAKE256(ikm,32) 输出不同。两端固定直接导入恰好 32 字节的原始种子。双方在发端对收件公钥、在收端对临时公钥检查 X25519 小阶分量，用公开固定标量的 X25519 运算拒绝全零结果。测试覆盖 0、1 及其高位别名，底层差异用例继续保留。[RFC 7748](https://www.rfc-editor.org/rfc/rfc7748#section-6.1) |
 | 审阅范围 | hpke、x-wing、ml-dsa 的许可为 MIT 或 Apache-2.0。x-wing 与 ml-dsa 的该版本 README 声明缺少独立审计，hpke README 引用的是对 0.8 版的内部审查。生产采纳需核对当前实现、编译目标和传递依赖的审计与许可证。测试样本中的密钥驻留和清理不作为产品秘密边界证据 |

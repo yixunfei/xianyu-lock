@@ -68,13 +68,13 @@ class RelayStore:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as connection:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
                 raise ValueError("Unsupported relay schema")
             if version == 0:
-                connection.executescript("""
-                    BEGIN IMMEDIATE;
+                connection.execute("""
                     CREATE TABLE grants (
                         route BLOB PRIMARY KEY CHECK(length(route) = 32),
                         sender BLOB NOT NULL CHECK(length(sender) = 32),
@@ -88,10 +88,9 @@ class RelayStore:
                         body BLOB,
                         CHECK((state = 1 AND length(body) = size) OR
                               (state IN (0, 2) AND body IS NULL))
-                    );
-                    PRAGMA user_version = 1;
-                    COMMIT;
+                    )
                 """)
+                connection.execute("PRAGMA user_version = 1")
 
             install_clock(connection)
             connection.execute("CREATE INDEX IF NOT EXISTS grants_active ON grants(expires, size) WHERE state != 2")
@@ -129,6 +128,11 @@ class RelayStore:
                   "generation": generation, "objectBytes": size, "expiresAt": expires}
         return (dict(common, permission="send", token=sender, bindingDigest=sender_binding),
                 dict(common, permission="receive", token=recipient, bindingDigest=recipient_binding))
+
+    def release_unpublished(self, grant: dict) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("DELETE FROM grants WHERE route=? AND sender=? AND state=0",
+                               (route_digest(grant["route"]), _token_digest(grant["token"])))
 
     def transact(self, method: str, route: str, token: str, binding: str,
                  generation: str, body: bytes = b"") -> tuple[int, bytes]:

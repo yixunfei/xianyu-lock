@@ -8,7 +8,8 @@ import java.util.zip.CRC32
 internal class SecureBleFrameInbox {
     companion object {
         const val MAX_FRAMES = 1024
-        const val MAX_PAYLOAD = 480
+        const val MAX_FRAME_BYTES = 512
+        const val MAX_PAYLOAD = MAX_FRAME_BYTES - 34
         const val MAX_CAPSULE = MAX_FRAMES * MAX_PAYLOAD
         private val MAGIC = "CVTFRM01".toByteArray(Charsets.US_ASCII)
         private val RECEIPT_MAGIC = "CVTBLE01".toByteArray(Charsets.US_ASCII)
@@ -64,6 +65,29 @@ internal class SecureBleFrameInbox {
         return frames.values.map { it.copyOf() }
     }
 
+    /** Reframe the verified capsule without changing its stream ID or receipt. */
+    @Synchronized
+    fun framesForMtu(peer: String, mtu: Int): List<ByteArray> {
+        requireComplete(peer)
+        val payload = minOf(MAX_FRAME_BYTES, mtu - 3) - 34
+        if (payload <= 0 || capsuleLength > MAX_FRAMES * payload) {
+            throw SecureBleFailure("ble_mtu_too_small")
+        }
+        if (frames.values.all { it.size <= payload + 34 }) return takeFrames(peer)
+        val body = ByteBuffer.allocate(capsuleLength)
+        frames.values.forEach { body.put(it, 30, it.size - 34) }
+        val count = (capsuleLength + payload - 1) / payload
+        return List(count) { index ->
+            val start = index * payload
+            val size = minOf(payload, capsuleLength - start)
+            val buffer = ByteBuffer.allocate(size + 34).put(MAGIC).putShort(1)
+                .putInt(streamId.toInt()).putInt(capsuleLength).putInt(index)
+                .putInt(count).putInt(size).put(body.array(), start, size)
+            val crc = CRC32().apply { update(buffer.array(), 0, size + 30) }
+            buffer.putInt(crc.value.toInt()).array()
+        }
+    }
+
     @Synchronized
     fun clear() {
         frames.values.forEach { it.fill(0) }
@@ -82,7 +106,7 @@ internal class SecureBleFrameInbox {
     }
 
     private fun decode(bytes: ByteArray): Frame {
-        if (bytes.size !in 35..514 || !bytes.copyOfRange(0, 8).contentEquals(MAGIC)) {
+        if (bytes.size !in 35..MAX_FRAME_BYTES || !bytes.copyOfRange(0, 8).contentEquals(MAGIC)) {
             throw SecureBleFailure("ble_invalid_frame")
         }
         val buffer = ByteBuffer.wrap(bytes)
