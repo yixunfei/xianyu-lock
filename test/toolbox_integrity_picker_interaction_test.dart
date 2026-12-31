@@ -18,7 +18,7 @@ void main() {
 
   _registerHMACHiddenBoundaryWipesAndIgnoresALateProviderResult();
 
-  _registerSecondHMACPickerRevokesAndWipesTheFirstLateResult();
+  _registerHmacPickerRetryAfterTimeout();
 
   _registerHMACPickerTimeoutWipesALaterProviderResult();
 
@@ -99,8 +99,8 @@ void _registerHMACHiddenBoundaryWipesAndIgnoresALateProviderResult() {
   });
 }
 
-void _registerSecondHMACPickerRevokesAndWipesTheFirstLateResult() {
-  testWidgets('second HMAC picker revokes and wipes the first late result', (
+void _registerHmacPickerRetryAfterTimeout() {
+  testWidgets('HMAC blocks duplicate picks and wipes a late timeout result', (
     tester,
   ) async {
     final first = Completer<List<PlatformFile>?>();
@@ -114,10 +114,21 @@ void _registerSecondHMACPickerRevokesAndWipesTheFirstLateResult() {
       },
     );
 
-    _invokeButton(tester, 'crypto_hmac_pick_file_button');
+    const key = 'crypto_hmac_pick_file_button';
+    final button = find.byKey(const ValueKey<String>(key));
+    final start = tester.widget<ButtonStyleButton>(button).onPressed!;
+    start();
+    // A second tap can reach the previous callback before the next frame.
+    start();
     await tester.pump();
-    _invokeButton(tester, 'crypto_hmac_pick_file_button');
+    expect(calls, 1);
+    expect(tester.widget<ButtonStyleButton>(button).onPressed, isNull);
+
+    await tester.pump(const Duration(seconds: 61));
     await tester.pump();
+    _invokeButton(tester, key);
+    await tester.pump();
+    expect(calls, 2);
 
     final winnerBytes = _bytes(32, 0x41);
     second.complete(<PlatformFile>[
