@@ -9,13 +9,17 @@ import '../../../services/toolbox_crypto_service.dart';
 import '../../../services/toolbox_crypto_temp_session_store.dart';
 
 Future<ToolboxCryptoTempSessionLease>? _sessionFuture;
+bool _sessionReady = false;
 Future<Directory> Function()? _temporaryDirectoryProviderForTesting;
 
 Future<ToolboxCryptoTempSessionLease> fileCryptoTempSession() {
   final existing = _sessionFuture;
   if (existing != null) {
-    return _reuseOrRenew(existing);
+    // Share a single pending result, including initialization failures.
+    // Only a previously opened lease needs a filesystem availability check.
+    return _sessionReady ? _reuseOrRenew(existing) : existing;
   }
+  _sessionReady = false;
   late final Future<ToolboxCryptoTempSessionLease> future;
   future =
       () async {
@@ -34,7 +38,9 @@ Future<ToolboxCryptoTempSessionLease> fileCryptoTempSession() {
             'file_crypto_sessions',
           ),
         );
-        return const ToolboxCryptoTempSessionStore().open(root);
+        final lease = await const ToolboxCryptoTempSessionStore().open(root);
+        if (identical(_sessionFuture, future)) _sessionReady = true;
+        return lease;
       }().catchError((Object error, StackTrace stackTrace) {
         if (identical(_sessionFuture, future)) {
           _sessionFuture = null;

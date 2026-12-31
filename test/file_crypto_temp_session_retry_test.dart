@@ -31,9 +31,12 @@ void main() {
       expect(identical(fileCryptoTempSession(), firstAttempt), isTrue);
       await expectLater(firstAttempt, throwsA(isA<FileSystemException>()));
       expect(calls, 1);
-      final lease = await fileCryptoTempSession();
+      final retry = fileCryptoTempSession();
+      expect(identical(fileCryptoTempSession(), retry), isTrue);
+      final lease = await retry;
 
       expect(calls, 2);
+      expect(await fileCryptoTempSession(), same(lease));
       expect(lease.isDisposed, isFalse);
       expect(await lease.directory.exists(), isTrue);
     },

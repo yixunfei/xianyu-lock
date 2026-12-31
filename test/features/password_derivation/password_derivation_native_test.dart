@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cipher_vault_toolbox/src/features/password_derivation/domain/password_derivation_profile.dart';
+import 'package:cipher_vault_toolbox/src/features/password_derivation/infrastructure/password_derivation_backend.dart';
 import 'package:cipher_vault_toolbox/src/features/password_derivation/infrastructure/password_derivation_native.dart';
 import 'package:cipher_vault_toolbox/src/services/crypto_native/crypto_native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,7 +85,7 @@ void main() {
       );
       final rejected = expectLater(
         pending,
-        throwsA(isA<CryptoNativeException>()),
+        throwsA(isA<PasswordDerivationCancelled>()),
       );
       backend.cancel();
       await rejected;
